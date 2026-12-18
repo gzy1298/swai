@@ -18,6 +18,8 @@ node_modules/
 *.cache
 *.msgpack
 *.protoBin
+__pycache__/
+*.py[cod]
 
 # IDE & Tooling
 .idea/
