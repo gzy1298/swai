@@ -32,7 +32,6 @@ export class BrowserManager {
   public isControllerAttached: boolean = false;
 
   private isInitialized: boolean = false;
-  private isViewMounted: boolean = false;
   private pendingUrl: string = '';
   private protectedDshPort: number = 0;
   private controllerAttachedResolvers: Array<() => void> = [];
@@ -84,7 +83,6 @@ export class BrowserManager {
   }
 
   public notifyViewDisappear(): void {
-    this.isViewMounted = false;
     this.isControllerAttached = false;
   }
 
@@ -115,7 +113,6 @@ export class BrowserManager {
    * Called once in BrowserView.aboutToAppear() to pick the initial Web({ src }) URL.
    */
   public consumeInitialSrc(): string {
-    this.isViewMounted = true;
     if (this.pendingUrl.length > 0) {
       const target = this.pendingUrl;
       this.pendingUrl = '';

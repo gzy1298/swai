@@ -1112,11 +1112,10 @@ export function apply(ctx) {
 
       const escapedTarget = shellSingleQuote(targetPath);
       const isJpeg = targetPath.toLowerCase().endsWith('.jpeg');
-      const fallbackTmp = shellSingleQuote(path.join(tempDir, `_snap_${randomUUID().slice(0, 8)}.jpeg`));
       const tmpLocal = shellSingleQuote(`/data/local/tmp/_swai_cap_${randomUUID().slice(0, 8)}.jpeg`);
       const snapCmd = isJpeg
         ? `rm -f ${escapedTarget} ${tmpLocal} && ((snapshot_display -f ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget}) || (uitest screenCap -p ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget})) && chmod 666 ${escapedTarget} 2>/dev/null; rm -f ${tmpLocal}; [ -s ${escapedTarget} ]`
-        : `rm -f ${escapedTarget} ${fallbackTmp} ${tmpLocal} && ((uitest screenCap -p ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget}) || (snapshot_display -f ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget})) && chmod 666 ${escapedTarget} 2>/dev/null; rm -f ${tmpLocal}; [ -s ${escapedTarget} ]`;
+        : `rm -f ${escapedTarget} ${tmpLocal} && ((uitest screenCap -p ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget}) || (snapshot_display -f ${tmpLocal} >/dev/null 2>&1 && [ -s ${tmpLocal} ] && cp ${tmpLocal} ${escapedTarget})) && chmod 666 ${escapedTarget} 2>/dev/null; rm -f ${tmpLocal}; [ -s ${escapedTarget} ]`;
 
       const snapRes = await dispatchSwaiTool('bash', { command: snapCmd, timeout_seconds: 15 }, 20000, { signal: exec?.signal });
       if (!snapRes.ok) {

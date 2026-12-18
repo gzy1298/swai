@@ -474,14 +474,6 @@ export class ThinkingCapsuleManager {
     this.stopRequestHandler = handler;
   }
 
-  getSizeMode(): CapsuleSizeMode {
-    return this.sizeMode;
-  }
-
-  getDisplayMode(): CapsuleDisplayMode {
-    return this.displayMode;
-  }
-
   private resolveDimensionSpec(): CapsuleDimensionSpec {
     if (this.sizeMode === 'compact') {
       return { width: 320, height: 180, defaultSizeType: 1 };
@@ -1383,10 +1375,6 @@ export class ThinkingCapsuleManager {
     this.syncAppStorage();
   }
 
-  onTurnStopped(): void {
-    this.onTurnError('已手动停止');
-  }
-
   onAppForeground(): void {
     // Returning to Swai immediately exits external-app automation mode so subsequently
     // leaving Swai will NOT resurrect the floating overlay unless a new external operation starts.
@@ -2035,9 +2023,7 @@ export class ThinkingCapsuleManager {
     if (toolName === 'ui') {
       const action = typeof args['action'] === 'string' ? (args['action'] as string) : '';
       if (action === 'launch_app') {
-        const rawTarget = (typeof args['app_name'] === 'string' && (args['app_name'] as string).length > 0)
-          ? (args['app_name'] as string)
-          : (typeof args['bundle_name'] === 'string' ? (args['bundle_name'] as string) : '');
+        const rawTarget = typeof args['bundle_name'] === 'string' ? (args['bundle_name'] as string) : '';
         const appLabel = this.resolveAppLabel(rawTarget);
         if (appLabel.length > 0) {
           this.params.appLabel = appLabel;
@@ -2048,8 +2034,7 @@ export class ThinkingCapsuleManager {
       if (action === 'dump_tree') {
         return '正在识别当前界面元素';
       }
-      if (action === 'find_and_click' || action === 'click' || action === 'click_node' ||
-        action === 'click_point' || action === 'double_click' || action === 'long_click') {
+      if (action === 'find_and_click' || action === 'click_point') {
         const label = this.pickNodeLabel(args);
         if (label.length > 0) {
           return `正在点击「${label}」`;
@@ -2059,7 +2044,7 @@ export class ThinkingCapsuleManager {
       if (action === 'ocr') {
         return '正在识别屏幕文字 (NPU)';
       }
-      if (action === 'wait_for_ui' || action === 'wait') {
+      if (action === 'wait_for_ui') {
         const untilText = typeof args['until_text'] === 'string' ? (args['until_text'] as string).trim() : '';
         return untilText.length > 0 ? `正在等待「${untilText.slice(0, 12)}」出现` : '正在等待页面稳定...';
       }
@@ -2067,10 +2052,10 @@ export class ThinkingCapsuleManager {
         // Strict privacy rule: never expose raw text argument in capsule or notification
         return '正在向输入框写入内容';
       }
-      if (action === 'swipe' || action === 'scroll') {
+      if (action === 'swipe') {
         return '正在滑动浏览页面';
       }
-      if (action === 'back' || action === 'press_back') {
+      if (action === 'back') {
         return '正在返回上一页';
       }
       if (action === 'home') {
@@ -2222,17 +2207,14 @@ export class ThinkingCapsuleManager {
     if (toolName === 'capture_screen') {
       return '正在截取并识别屏幕画面';
     }
-    if (toolName === 'skill_read' || toolName === 'skill_save' || toolName === 'ui_skill_save') {
+    if (toolName === 'ui_skill_save') {
       return '正在查阅/保存应用操作经验';
-    }
-    if (toolName === 'run_command' || toolName === 'shell' || toolName === 'exec') {
-      return '正在执行辅助终端指令';
     }
     return `正在执行 ${toolName}`;
   }
 
   private pickNodeLabel(args: Record<string, Object>): string {
-    const keys = ['text', 'hint', 'description', 'key'];
+    const keys = ['text', 'contains_text', 'id', 'ref'];
     for (let i = 0; i < keys.length; i++) {
       const val = args[keys[i]];
       if (typeof val === 'string' && val.trim().length > 0) {

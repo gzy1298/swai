@@ -20,7 +20,7 @@
       "description": "Bundled @deepseek-ai/dsh runtime + Swai bridge scripts",
       "dest": "entry/src/main/resources/rawfile/dsh-runtime.zip",
       "buildScript": "tools/build_dsh_runtime.mjs",
-      "args": ["0.3.0-alpha.1"]
+      "args": ["0.3.0-rc.4"]
     }
   ]
 }

@@ -14,11 +14,6 @@ try {
     try {
       nativePort = process._linkedBinding('swai_bridge');
     } catch (_) {}
-    if (!nativePort) {
-      try {
-        nativePort = process._linkedBinding('piha_bridge');
-      } catch (_) {}
-    }
   }
 } catch (_) {}
 
@@ -181,6 +176,3 @@ export async function dispatchSwaiTool(tool, args = {}, timeoutMs = 30000, optio
     req.end();
   });
 }
-
-// Backward compatibility alias for PiHA tools and subagents
-export const dispatchPihaTool = dispatchSwaiTool;

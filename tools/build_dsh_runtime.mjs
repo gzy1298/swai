@@ -5,7 +5,7 @@
  * Usage:
  *   node tools/build_dsh_runtime.mjs [version]
  *
- * Defaults to version 0.3.0-alpha.1.
+ * Defaults to version 0.3.0-rc.4.
  * Strips dev-only artifacts (*.map, *.d.ts, src/, docs/) and non-ARM64-Linux
  * native prebuilds so the embedded OpenHarmony rawfile stays compact.
  *
@@ -23,7 +23,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const BRIDGE_SRC_DIR = path.join(REPO_ROOT, 'entry/src/main/resources/rawfile/dsh_bridge');
 const OUT_ZIP = path.join(REPO_ROOT, 'entry/src/main/resources/rawfile/dsh-runtime.zip');
 
-const dshVersion = process.argv[2] || '0.3.0-alpha.1';
+const dshVersion = process.argv[2] || '0.3.0-rc.4';
 
 function rmRf(target) {
   fs.rmSync(target, { recursive: true, force: true });
@@ -52,6 +52,11 @@ function pruneNodeModules(nodeModulesDir) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (isPkgRoot && stripDirNames.has(entry.name)) {
+          if (entry.name === 'docs' && dir.includes(`${path.sep}@deepseek-ai${path.sep}`)) {
+            // Keep docs/DETAIL*.md referenced by plugin locale manifests (e.g. dsh-client-ui-connectors)
+            walkAndPrune(fullPath);
+            continue;
+          }
           rmRf(fullPath);
           removedFiles++;
           continue;
@@ -64,7 +69,8 @@ function pruneNodeModules(nodeModulesDir) {
         walkAndPrune(fullPath);
       } else if (entry.isFile()) {
         const lower = entry.name.toLowerCase();
-        const isMarkdown = lower.endsWith('.md') && !lower.startsWith('license') && !lower.startsWith('notice') && lower !== 'skill.md';
+        const isDetailDoc = lower.startsWith('detail') && lower.endsWith('.md');
+        const isMarkdown = lower.endsWith('.md') && !lower.startsWith('license') && !lower.startsWith('notice') && lower !== 'skill.md' && !isDetailDoc;
         if (isMarkdown || stripExts.some((ext) => lower.endsWith(ext))) {
           try {
             const st = fs.statSync(fullPath);
@@ -245,6 +251,52 @@ function patchBlankSessionPermissionSync(nodeModulesDir) {
   }
 }
 
+function patchPluginManagerLiveReconcile(nodeModulesDir) {
+  // Allow dsh-plugin-manager (used by @deepseek-ai/dsh-client-ui-connectors to toggle custom MCP
+  // servers & official connectors) to live-reconcile via configEditor when hmr is disabled on mobile.
+  const pmPath = path.join(nodeModulesDir, '@deepseek-ai/dsh-plugin-manager/lib/index.js');
+  if (!fs.existsSync(pmPath)) {
+    return;
+  }
+  let src = fs.readFileSync(pmPath, 'utf8');
+  if (src.includes('SWAI_LIVE_RECONCILE_NO_HMR')) {
+    return;
+  }
+  const targetReload = `\t\tasync reload(requiredIds = []) {
+\t\t\tconst hmr = this.ownerContext.get("hmr");
+\t\t\tif (hmr === void 0) {
+\t\t\t\tcomposeEntries([readProfilePatches("dsh", this.profile)]);
+\t\t\t\treturn { warnings: [] };
+\t\t\t}`;
+  const replacementReload = `\t\tasync reload(requiredIds = []) {
+\t\t\tconst hmr = this.ownerContext.get("hmr");
+\t\t\tif (hmr === void 0) {
+\t\t\t\t/* SWAI_LIVE_RECONCILE_NO_HMR */
+\t\t\t\tconst editor = this.ownerContext.get("configEditor");
+\t\t\t\tif (editor !== void 0) {
+\t\t\t\t\tawait editor.reconcile(readProfilePatches("dsh", this.profile), requiredIds);
+\t\t\t\t\treturn { warnings: [] };
+\t\t\t\t}
+\t\t\t\tcomposeEntries([readProfilePatches("dsh", this.profile)]);
+\t\t\t\treturn { warnings: [] };
+\t\t\t}`;
+  const targetAppState = `\t\t\t\t\t\t...this.ownerContext.get("hmr") !== void 0 ? { application: "applied" } : {`;
+  const replacementAppState = `\t\t\t\t\t\t...(this.ownerContext.get("hmr") !== void 0 || this.ownerContext.get("configEditor") !== void 0) ? { application: "applied" } : {`;
+  const targetOverride = `\t\t\t\treturn (await this.listPlugins()).find((item) => item.entryId === id)?.enabled !== enabled && this.ownerContext.get("hmr") !== void 0 ? "overridden" : void 0;`;
+  const replacementOverride = `\t\t\t\treturn (await this.listPlugins()).find((item) => item.entryId === id)?.enabled !== enabled && (this.ownerContext.get("hmr") !== void 0 || this.ownerContext.get("configEditor") !== void 0) ? "overridden" : void 0;`;
+
+  if (src.includes(targetReload) && src.includes(targetAppState) && src.includes(targetOverride)) {
+    src = src
+      .replace(targetReload, replacementReload)
+      .replace(targetAppState, replacementAppState)
+      .replace(targetOverride, replacementOverride);
+    fs.writeFileSync(pmPath, src);
+    console.log('[build_dsh_runtime] Patched dsh-plugin-manager for configEditor live reconcile without hmr');
+  } else {
+    console.warn('[build_dsh_runtime] WARNING: Could not patch dsh-plugin-manager live reconcile targets');
+  }
+}
+
 const MOBILE_TRIM_DISABLED_IDS = [
   'otel',
   'session-telemetry-otel',
@@ -314,7 +366,28 @@ function prebundleActiveCordisPlugins(stagingDir, nodeModulesDir) {
   let importedPlugins = [];
   try {
     const dshHome = path.join(probeDir, '.dsh');
-    fs.mkdirSync(dshHome, { recursive: true });
+    const webProfileDir = path.join(dshHome, 'profiles', 'web');
+    fs.mkdirSync(webProfileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(webProfileDir, 'package.json'),
+      JSON.stringify(
+        {
+          name: 'dsh-profile-web',
+          private: true,
+          dsh: {
+            profile: {
+              bundles: [
+                '@deepseek-ai/dsh-base',
+                '@deepseek-ai/dsh-web-app',
+                '@deepseek-ai/dsh-client-ui-connectors',
+              ],
+            },
+          },
+        },
+        null,
+        2
+      ) + '\n'
+    );
     fs.writeFileSync(
       path.join(dshHome, 'cordis.patch.yml'),
       MOBILE_TRIM_DISABLED_IDS.map((id) => `- id: ${id}\n  disabled: true`).join('\n') + '\n'
@@ -412,6 +485,7 @@ process.stdout.write = function(chunk, ...rest) {
     '@deepseek-ai/dsh-web-frontend',
     '@deepseek-ai/dsh-tools',
     '@deepseek-ai/dsh-session-store',
+    '@deepseek-ai/dsh-plugin-manager',
     '@deepseek-ai/cordis',
     '@deepseek-ai/cordis-plugin-loader',
     '@deepseek-ai/cordis-plugin-group',
@@ -679,16 +753,6 @@ function main() {
         }
       }
     }
-    const pihaAliases = [
-      ['swai-tools.mjs', 'piha-tools.mjs'],
-      ['swai-host.patch.json', 'piha-host.patch.json'],
-    ];
-    for (const [srcName, aliasName] of pihaAliases) {
-      const srcPath = path.join(bridgeDest, srcName);
-      if (fs.existsSync(srcPath)) {
-        fs.copyFileSync(srcPath, path.join(bridgeDest, aliasName));
-      }
-    }
     for (const topFile of ['cdp-driver.mjs', 'wechat-formatter.mjs', 'wechat-poster.mjs']) {
       const srcPath = path.join(bridgeDest, topFile);
       if (fs.existsSync(srcPath)) {
@@ -729,9 +793,11 @@ function main() {
       }
     }
 
-    // Patch frontend-static for immutable /assets/* caching, blank session permission sync, & pre-bundle active Cordis plugins
+    // Patch frontend-static for immutable /assets/* caching, blank session permission sync,
+    // plugin-manager live reconcile without hmr (for connectors/MCP switches), & pre-bundle active Cordis plugins
     patchFrontendStaticCache(path.join(staging, 'node_modules'));
     patchBlankSessionPermissionSync(path.join(staging, 'node_modules'));
+    patchPluginManagerLiveReconcile(path.join(staging, 'node_modules'));
     prebundleActiveCordisPlugins(staging, path.join(staging, 'node_modules'));
 
     // Prune dev-only artifacts & non-target native binaries

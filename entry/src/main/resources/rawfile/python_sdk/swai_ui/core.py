@@ -139,7 +139,6 @@ class OcrLine:
     bottom: int
     screen_w: int = 1256
     screen_h: int = 2760
-    host_win_id: str = ""
 
     @property
     def rel_x(self) -> float:
@@ -156,7 +155,6 @@ class ScreenState:
     page: str = "unknown"
     screen_w: int = 1256
     screen_h: int = 2760
-    host_win_id: str = ""
     tree_quality: str = "empty"  # "full" | "sparse" | "empty"
     nodes: List[UiNode] = field(default_factory=list)
     ocr_lines: List[OcrLine] = field(default_factory=list)
@@ -262,11 +260,6 @@ _SUPPORTS_MERGE_FALSE: Optional[bool] = None
 def set_transport(transport: Transport) -> None:
     global _TRANSPORT, _SUPPORTS_MERGE_FALSE
     _TRANSPORT = transport
-    _SUPPORTS_MERGE_FALSE = None
-
-
-def reset_dump_capabilities() -> None:
-    global _SUPPORTS_MERGE_FALSE
     _SUPPORTS_MERGE_FALSE = None
 
 

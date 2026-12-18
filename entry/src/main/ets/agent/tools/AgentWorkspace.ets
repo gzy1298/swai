@@ -18,9 +18,9 @@ import { BridgeController } from '../../common/BridgeController';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'AgentWorkspace';
-const DSH_RUNTIME_VERSION: string = '0.3.0-alpha.1';
-const DSH_ARCHIVE_STAMP: string = '0.3.0-alpha.1-slim1-bundle3-genui';
-const DSH_PATCH_STAMP: string = '0.3.0-alpha.1-perf43-cleanup-baoyu';
+const DSH_RUNTIME_VERSION: string = '0.3.0-rc.4';
+const DSH_ARCHIVE_STAMP: string = '0.3.0-rc.4-slim1-bundle4-connectors';
+const DSH_PATCH_STAMP: string = '0.3.0-rc.4-perf45-connectors';
 const BUILTIN_DSH_SKILLS: string[] = [
   'hmos-calendar',
   'hmos-files',
@@ -403,7 +403,8 @@ export class AgentWorkspace {
       // ignore
     }
 
-    // Ensure bundled @changfenhuang/dsh-genui is enabled in $DSH_HOME/profiles/web/package.json (dsh.profile.bundles)
+    // Ensure default web bundles, @deepseek-ai/dsh-client-ui-connectors, and @changfenhuang/dsh-genui
+    // are enabled in $DSH_HOME/profiles/web/package.json (dsh.profile.bundles)
     try {
       const webProfileDir = `${this.context.filesDir}/workspace/.dsh/profiles/web`;
       const webPkgPath = `${webProfileDir}/package.json`;
@@ -439,6 +440,18 @@ export class AgentWorkspace {
         depsObj = pkgObj['dependencies'] as Record<string, Object>;
       }
       let webPkgDirty = false;
+      if (bundles.indexOf('@deepseek-ai/dsh-web-app') < 0) {
+        bundles.unshift('@deepseek-ai/dsh-web-app');
+        webPkgDirty = true;
+      }
+      if (bundles.indexOf('@deepseek-ai/dsh-base') < 0) {
+        bundles.unshift('@deepseek-ai/dsh-base');
+        webPkgDirty = true;
+      }
+      if (bundles.indexOf('@deepseek-ai/dsh-client-ui-connectors') < 0) {
+        bundles.push('@deepseek-ai/dsh-client-ui-connectors');
+        webPkgDirty = true;
+      }
       if (!depsObj['@changfenhuang/dsh-genui']) {
         depsObj['@changfenhuang/dsh-genui'] = '0.18.0';
         pkgObj['dependencies'] = depsObj;
@@ -446,12 +459,12 @@ export class AgentWorkspace {
       }
       if (bundles.indexOf('@changfenhuang/dsh-genui') < 0) {
         bundles.push('@changfenhuang/dsh-genui');
-        profileObj['bundles'] = bundles;
-        dshObj['profile'] = profileObj;
-        pkgObj['dsh'] = dshObj;
         webPkgDirty = true;
       }
       if (webPkgDirty) {
+        profileObj['bundles'] = bundles;
+        dshObj['profile'] = profileObj;
+        pkgObj['dsh'] = dshObj;
         const outJson = JSON.stringify(pkgObj, null, 2) + '\n';
         const pf = fs.openSync(webPkgPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
         try {
@@ -459,10 +472,10 @@ export class AgentWorkspace {
         } finally {
           fs.closeSync(pf);
         }
-        hilog.info(DOMAIN, TAG, 'Enabled @changfenhuang/dsh-genui in %{public}s', webPkgPath);
+        hilog.info(DOMAIN, TAG, 'Enabled connectors & genui bundles in %{public}s', webPkgPath);
       }
-    } catch (_genuiErr) {
-      hilog.warn(DOMAIN, TAG, 'Failed to register @changfenhuang/dsh-genui in web profile: %{public}s', `${_genuiErr}`);
+    } catch (_bundleErr) {
+      hilog.warn(DOMAIN, TAG, 'Failed to register default bundles in web profile: %{public}s', `${_bundleErr}`);
     }
     this.ensureDir(`${this.context.filesDir}/site-packages`);
     this.ensureDir(`${this.context.filesDir}/site-packages/swai_ui`);
@@ -489,12 +502,10 @@ export class AgentWorkspace {
       ['dsh_bridge/swai-fs-search.mjs', `${runtimeDir}/bridge/swai-fs-search.mjs`],
       ['dsh_bridge/swai-sharp.mjs', `${runtimeDir}/bridge/swai-sharp.mjs`],
       ['dsh_bridge/swai-tools.mjs', `${runtimeDir}/bridge/swai-tools.mjs`],
-      ['dsh_bridge/swai-tools.mjs', `${runtimeDir}/bridge/piha-tools.mjs`],
       ['dsh_bridge/swai-jev.mjs', `${runtimeDir}/bridge/swai-jev.mjs`],
       ['dsh_bridge/swai-jev-client.js', `${runtimeDir}/node_modules/@swai/dsh-jev/lib/client.js`],
       ['dsh_bridge/swai-jev-client.js', `${this.context.filesDir}/workspace/.dsh/node_modules/@swai/dsh-jev/lib/client.js`],
       ['dsh_bridge/swai-host.patch.json', `${runtimeDir}/bridge/swai-host.patch.json`],
-      ['dsh_bridge/swai-host.patch.json', `${runtimeDir}/bridge/piha-host.patch.json`],
       ['dsh_bridge/cdp-driver.mjs', `${runtimeDir}/bridge/cdp-driver.mjs`],
       ['dsh_bridge/wechat-formatter.mjs', `${runtimeDir}/bridge/wechat-formatter.mjs`],
       ['dsh_bridge/wechat-poster.mjs', `${runtimeDir}/bridge/wechat-poster.mjs`],
@@ -524,10 +535,12 @@ export class AgentWorkspace {
       }
     }
 
-    // Remove deprecated standalone local MCP server scripts left over from earlier installs
+    // Remove deprecated standalone local MCP server scripts & legacy PiHA aliases left over from earlier installs
     const deprecatedBridgeFiles: string[] = [
       `${runtimeDir}/bridge/swai-mcp-server.mjs`,
-      `${runtimeDir}/bridge/piha-mcp-server.mjs`
+      `${runtimeDir}/bridge/piha-mcp-server.mjs`,
+      `${runtimeDir}/bridge/piha-tools.mjs`,
+      `${runtimeDir}/bridge/piha-host.patch.json`
     ];
     for (let i = 0; i < deprecatedBridgeFiles.length; i++) {
       try {
@@ -629,6 +642,10 @@ export class AgentWorkspace {
 
     // Always redirect the sidebar "意见反馈" menu item to the native WeChat Official Account dialog
     this.patchDshFeedbackAction(runtimeDir);
+
+    // Allow dsh-plugin-manager (used by @deepseek-ai/dsh-client-ui-connectors) to live-reconcile
+    // via configEditor even when hmr is disabled on mobile
+    this.patchDshPluginManager(runtimeDir);
 
     try {
       const ccDir = `${runtimeDir}/.compile-cache`;
@@ -1143,11 +1160,11 @@ export class AgentWorkspace {
         }
       }
 
-      const hidePanelIconCss = '.hHd-Xa_collapsed .hHd-Xa_toggle .hHd-Xa_panelIcon{display:none}';
-      if (curContent.includes(hidePanelIconCss)) {
+      const hidePanelIconCssRegex = /\.([A-Za-z0-9_-]+)_collapsed \.\1_toggle \.\1_panelIcon\{display:none\}/;
+      if (hidePanelIconCssRegex.test(curContent)) {
         curContent = curContent.replace(
-          hidePanelIconCss,
-          '.hHd-Xa_collapsed .hHd-Xa_toggle .hHd-Xa_panelIcon{display:inline}'
+          hidePanelIconCssRegex,
+          '.$1_collapsed .$1_toggle .$1_panelIcon{display:inline}'
         );
         patched = true;
       }
@@ -1200,6 +1217,60 @@ export class AgentWorkspace {
       hilog.warn(DOMAIN, TAG, 'SWAI_FEEDBACK_WECHAT_OA target not found in %{public}s', accountPath);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'Failed to patch dsh-client-ui-settings-account feedback: %{public}s', `${e}`);
+    }
+  }
+
+  /**
+   * Patches @deepseek-ai/dsh-plugin-manager/lib/index.js so toggling custom MCP servers and
+   * bundles via @deepseek-ai/dsh-client-ui-connectors live-reconciles through configEditor
+   * when hmr is disabled on HarmonyOS.
+   */
+  private patchDshPluginManager(runtimeDir: string): void {
+    try {
+      const pmPath = `${runtimeDir}/node_modules/@deepseek-ai/dsh-plugin-manager/lib/index.js`;
+      if (!fs.accessSync(pmPath)) {
+        return;
+      }
+      let curContent = fs.readTextSync(pmPath);
+      if (curContent.includes('SWAI_LIVE_RECONCILE_NO_HMR')) {
+        return;
+      }
+      const targetReload = '\t\tasync reload(requiredIds = []) {\n' +
+        '\t\t\tconst hmr = this.ownerContext.get("hmr");\n' +
+        '\t\t\tif (hmr === void 0) {\n' +
+        '\t\t\t\tcomposeEntries([readProfilePatches("dsh", this.profile)]);\n' +
+        '\t\t\t\treturn { warnings: [] };\n' +
+        '\t\t\t}';
+      const replacementReload = '\t\tasync reload(requiredIds = []) {\n' +
+        '\t\t\tconst hmr = this.ownerContext.get("hmr");\n' +
+        '\t\t\tif (hmr === void 0) {\n' +
+        '\t\t\t\t/* SWAI_LIVE_RECONCILE_NO_HMR */\n' +
+        '\t\t\t\tconst editor = this.ownerContext.get("configEditor");\n' +
+        '\t\t\t\tif (editor !== void 0) {\n' +
+        '\t\t\t\t\tawait editor.reconcile(readProfilePatches("dsh", this.profile), requiredIds);\n' +
+        '\t\t\t\t\treturn { warnings: [] };\n' +
+        '\t\t\t\t}\n' +
+        '\t\t\t\tcomposeEntries([readProfilePatches("dsh", this.profile)]);\n' +
+        '\t\t\t\treturn { warnings: [] };\n' +
+        '\t\t\t}';
+      const targetAppState = '\t\t\t\t\t\t...this.ownerContext.get("hmr") !== void 0 ? { application: "applied" } : {';
+      const replacementAppState = '\t\t\t\t\t\t...(this.ownerContext.get("hmr") !== void 0 || this.ownerContext.get("configEditor") !== void 0) ? { application: "applied" } : {';
+      const targetOverride = '\t\t\t\treturn (await this.listPlugins()).find((item) => item.entryId === id)?.enabled !== enabled && this.ownerContext.get("hmr") !== void 0 ? "overridden" : void 0;';
+      const replacementOverride = '\t\t\t\treturn (await this.listPlugins()).find((item) => item.entryId === id)?.enabled !== enabled && (this.ownerContext.get("hmr") !== void 0 || this.ownerContext.get("configEditor") !== void 0) ? "overridden" : void 0;';
+      if (curContent.includes(targetReload) && curContent.includes(targetAppState) && curContent.includes(targetOverride)) {
+        curContent = curContent
+          .replace(targetReload, replacementReload)
+          .replace(targetAppState, replacementAppState)
+          .replace(targetOverride, replacementOverride);
+        const file = fs.openSync(pmPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+        fs.writeSync(file.fd, curContent);
+        fs.closeSync(file);
+        hilog.info(DOMAIN, TAG, 'Enforced SWAI_LIVE_RECONCILE_NO_HMR at %{public}s', pmPath);
+      } else {
+        hilog.warn(DOMAIN, TAG, 'SWAI_LIVE_RECONCILE_NO_HMR targets not found in %{public}s', pmPath);
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'Failed to patch dsh-plugin-manager: %{public}s', `${e}`);
     }
   }
 
