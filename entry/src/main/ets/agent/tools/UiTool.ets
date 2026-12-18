@@ -17,6 +17,10 @@ import { UiLayoutParser, UiNode, UiNodeQuery, UiTreeParseResult } from './UiLayo
 
 const LAYOUT_DUMP_PATH: string = '/data/local/tmp/sw_ui_layout.json';
 const TREE_CACHE_TTL_MS: number = 8000;
+const POST_ACTION_SETTLE_MS: number = 150;
+const SEQUENCE_DEFAULT_DELAY_MS: number = 150;
+const LAUNCH_SETTLE_MS: number = 350;
+const CLONE_CHOOSER_SETTLE_MS: number = 450;
 const CAREFUL_BUNDLES: Set<string> = new Set<string>([
   'com.tencent.wechat',
   'com.xingin.xhs_hos',
@@ -402,7 +406,7 @@ export class UiTool {
     }
 
     // Single wait + single dump: checks clone chooser AND reuses the exact same tree as launch feedback!
-    await new Promise<void>((resolve) => setTimeout(resolve, 600));
+    await new Promise<void>((resolve) => setTimeout(resolve, LAUNCH_SETTLE_MS));
     let autoSelectNote = '';
     let postTree: UiTreeParseResult | null = null;
     try {
@@ -420,7 +424,7 @@ export class UiTool {
             : 0;
           autoSelectNote = await UiTool.clickCloneChooserOption(fullTree, cloneIdx);
           if (autoSelectNote.length > 0) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 750));
+            await new Promise<void>((resolve) => setTimeout(resolve, CLONE_CHOOSER_SETTLE_MS));
             postTree = await UiTool.dumpAndParse(false, rawBundle);
           }
         }
@@ -728,7 +732,7 @@ export class UiTool {
 
     let autoSendMsg = '';
     if (args['auto_send'] === true) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      await new Promise<void>((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
       try {
         const postTree = await UiTool.dumpAndParse(false, bundleName);
         const sendNode = postTree.nodes.find((n: UiNode) => n.text === '发送' || n.description === '发送');
@@ -859,7 +863,7 @@ export class UiTool {
     beforeTree?: UiTreeParseResult | null
   ): Promise<string> {
     try {
-      await new Promise<void>((resolve) => setTimeout(resolve, 400));
+      await new Promise<void>((resolve) => setTimeout(resolve, POST_ACTION_SETTLE_MS));
       const tree = await UiTool.dumpAndParse(false, bundleName);
       return UiTool.formatPostActionSummary(tree, beforeTree ?? null);
     } catch (_err) {
@@ -891,7 +895,7 @@ export class UiTool {
       const op = typeof step['op'] === 'string' ? (step['op'] as string).trim().toLowerCase() : '';
       const whenText = typeof step['when_text'] === 'string' ? (step['when_text'] as string).trim() : '';
       const delayMs = typeof step['delay_ms'] === 'number'
-        ? Math.max(50, Math.min(3000, step['delay_ms'] as number)) : 320;
+        ? Math.max(30, Math.min(3000, step['delay_ms'] as number)) : SEQUENCE_DEFAULT_DELAY_MS;
       let stepTree: UiTreeParseResult | null = null;
 
       if (whenText.length > 0) {

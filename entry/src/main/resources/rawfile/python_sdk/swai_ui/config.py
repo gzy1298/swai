@@ -30,9 +30,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "pacing_overrides": {},  # Optional {"bundle.name": 0.35} seconds; zero hardcoded app names
     },
     "timing": {
-        "poll_sec": 0.35,
+        "poll_sec": 0.20,
         "default_timeout_sec": 6.0,
-        "post_action_settle_sec": 0.35,
+        "post_action_settle_sec": 0.15,
     },
 }
 

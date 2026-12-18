@@ -711,6 +711,9 @@ class SwaiUiSdkTest(unittest.TestCase):
         self.assertEqual(res.status, "DONE")
         self.assertEqual([s.action for s in res.steps], ["tap", "done"])
         self.assertEqual(tr.jev_calls[0].get("image_path"), None)
+        # Reuses post-action ScreenState across iterations (2 dumps total, not 3)
+        dump_cmds = [c for c in tr.shell_cmds if "uitest dumpLayout" in c]
+        self.assertEqual(len(dump_cmds), 2)
 
         # 2) Low confidence automatically escalates back to System 2
         tr_low = MockTransport(tree_json=SAMPLE_FULL_TREE)

@@ -289,7 +289,7 @@ def wait_click(
     )
     before_sig = get_last_state().signature() if (verify_change and get_last_state()) else ""
     tap(hit.x, hit.y, mode=click_mode, bundle=bundle)
-    settle = float(get_config().get("timing", {}).get("post_action_settle_sec", 0.35))
+    settle = float(get_config().get("timing", {}).get("post_action_settle_sec", 0.15))
     if settle > 0:
         time.sleep(settle)
     if verify_change:
@@ -402,7 +402,9 @@ def dismiss_if_present(
         hit = locate(st, text=lbl, clickable_only=False, strict=False)
         if hit:
             tap(hit.x, hit.y, bundle=bundle)
-            time.sleep(0.3)
+            settle = float(get_config().get("timing", {}).get("post_action_settle_sec", 0.15))
+            if settle > 0:
+                time.sleep(settle)
             return True
 
     if not use_jev or not get_config().get("perception", {}).get("jev_judge", True):
@@ -450,7 +452,9 @@ def dismiss_if_present(
     ):
         node = node_by_key[close_target.choice]
         tap(node.cx, node.cy, bundle=bundle)
-        time.sleep(0.3)
+        settle = float(get_config().get("timing", {}).get("post_action_settle_sec", 0.15))
+        if settle > 0:
+            time.sleep(settle)
         return True
     return False
 
@@ -809,14 +813,16 @@ def act(
         return ActResult(ok=False, status="JEV_UNAVAILABLE", reason="jev_judge_disabled_by_config")
 
     eff_conf = float(min_conf if min_conf is not None else cfg.get("guard", {}).get("jev_min_confidence", 0.72))
-    settle = float(cfg.get("timing", {}).get("post_action_settle_sec", 0.35))
+    settle = float(cfg.get("timing", {}).get("post_action_settle_sec", 0.15))
     confirm_on_commit = bool(cfg.get("guard", {}).get("confirm_on_commit", True))
     history: List[ActStep] = []
     no_change_streak = 0
+    current_state: Optional[ScreenState] = None
 
     for step_idx in range(1, max(1, int(max_steps)) + 1):
         check_user_abort()
-        st = observe(bundle=bundle, need_ocr=False)
+        st = current_state if current_state is not None else observe(bundle=bundle, need_ocr=False)
+        current_state = None
         cands = prune_interactive_nodes(st, max_candidates=max_candidates, skip_inputs=False)
 
         criteria: Dict[str, str] = {
@@ -917,6 +923,7 @@ def act(
         if settle > 0:
             time.sleep(settle)
         after_st = observe(bundle=bundle, need_ocr=False)
+        current_state = after_st
         changed = after_st.signature() != before_sig
         history.append(ActStep(step_idx, action_name, target_label, action_res.confidence, coords=coords, changed=changed))
         if changed:

@@ -207,6 +207,152 @@ export function _setCdpDriverForTest(driver) {
   cdpDriverInstance = driver || null;
 }
 
+let uiDispatcherOverride = null;
+export function _setUiDispatcherForTest(fn) {
+  uiDispatcherOverride = typeof fn === 'function' ? fn : null;
+}
+
+async function dispatchUiBridge(args, timeoutMs, opts) {
+  if (uiDispatcherOverride) {
+    return await uiDispatcherOverride(args, timeoutMs, opts);
+  }
+  return await dispatchSwaiTool('ui', args, timeoutMs, opts);
+}
+
+const HIGH_RISK_UI_LABEL_RE = /(付款|立即支付|确认支付|支付|转账|发红包|确认转账|立即下单|提交订单|确认下单|确认购买|购买|结账|永久删除|删除|清空|注销|解绑|确认发送|发送|发布|发表|提交|卸载|授权登录|允许全部|\bpay\s*now\b|\bpurchase\b|\bcheckout\b|\bplace\s*order\b|\btransfer\b|\bdelete\b|\berase\b|\buninstall\b|\bsend\b|\bsubmit\b|\bpublish\b|\bpost\s*now\b)/i;
+const SAFE_BACKOUT_UI_LABEL_RE = /(取消|返回|关闭|稍后|暂不|拒绝|\bcancel\b|\bback\b|\bclose\b|\bdismiss\b)/i;
+const UI_INPUT_TYPE_SET = new Set(['TextInput', 'TextArea', 'SearchField', 'RichEditor']);
+const NO_EFFECT_RETRY_DELAY_MS = 300;
+const UI_RISK_BLOCK_THRESHOLD = 0.70;
+
+function matchHighRiskFloor(node) {
+  if (!node) return '';
+  const hay = [node.text, node.desc, node.hint, node.id].filter(Boolean).join(' ').trim();
+  if (!hay || SAFE_BACKOUT_UI_LABEL_RE.test(hay)) return '';
+  const m = HIGH_RISK_UI_LABEL_RE.exec(hay);
+  return m ? m[0] : '';
+}
+
+function extractJevNoul(ans) {
+  if (!ans || typeof ans !== 'object') return { valid: false, probability: 1.0 };
+  for (const key of ['noul', 'probability', 'value']) {
+    const v = ans[key];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) {
+      return { valid: true, probability: v };
+    }
+  }
+  if (ans.probabilities && typeof ans.probabilities === 'object') {
+    const t = ans.probabilities.true;
+    if (typeof t === 'number' && Number.isFinite(t) && t >= 0 && t <= 1) {
+      return { valid: true, probability: t };
+    }
+  }
+  return { valid: false, probability: 1.0 };
+}
+
+function evaluateUiActionRisk(node, isIrreversibleAnswer, options = {}) {
+  const confirmOnRisk = options.confirmOnRisk !== false;
+  const threshold = typeof options.threshold === 'number' && Number.isFinite(options.threshold)
+    ? options.threshold
+    : UI_RISK_BLOCK_THRESHOLD;
+  if (!confirmOnRisk) {
+    return { blocked: false, reason: '', floorHit: '', risk: null };
+  }
+  const floorHit = matchHighRiskFloor(node);
+  if (floorHit) {
+    return { blocked: true, reason: `risk_floor_matched:${floorHit}`, floorHit, risk: null };
+  }
+  const risk = extractJevNoul(isIrreversibleAnswer);
+  if (!risk.valid) {
+    return { blocked: true, reason: 'fail_closed_invalid_risk_verdict', floorHit: '', risk };
+  }
+  if (risk.probability >= threshold) {
+    return { blocked: true, reason: `jev_high_risk(${risk.probability.toFixed(2)})`, floorHit: '', risk };
+  }
+  return { blocked: false, reason: '', floorHit: '', risk };
+}
+
+function sleepAbortable(ms, signal) {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function parseUiStateNodes(rawOutput, maxNodes = 36) {
+  const fullText = String(rawOutput || '');
+  const meta = extractUiOutputMeta(fullText, '');
+  const marker = '[Post-Action Screen State]:';
+  const markerIdx = fullText.lastIndexOf(marker);
+  const stateSection = markerIdx >= 0 ? fullText.slice(markerIdx + marker.length) : fullText;
+  const lines = stateSection.split(/\r?\n/);
+  const nodes = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const head = /^@(\d+)\s+\[([^\]]+)\]\s+(.*)$/.exec(line);
+    if (!head) continue;
+    const idx = Number(head[1]);
+    const type = head[2].trim();
+    const rest = head[3];
+    const centerMatch = /\bcenter=\((-?\d+),(-?\d+)\)/.exec(rest);
+    if (!centerMatch) continue;
+    const cx = Number(centerMatch[1]);
+    const cy = Number(centerMatch[2]);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+
+    const readAttr = (name) => {
+      const m = new RegExp(`\\b${name}="([^"]*)"`).exec(rest);
+      return m ? m[1] : '';
+    };
+    const text = readAttr('text');
+    const hint = readAttr('hint');
+    const desc = readAttr('desc');
+    const id = readAttr('id');
+    const clickable = /\bclickable\b/.test(rest);
+    const isInput = UI_INPUT_TYPE_SET.has(type) || /editor|input|search_edit/i.test(id);
+    const label = text || desc || hint || id || type;
+
+    nodes.push({
+      idx,
+      ref: `@${idx}`,
+      type,
+      text,
+      hint,
+      desc,
+      id,
+      cx,
+      cy,
+      clickable,
+      isInput,
+      label
+    });
+    if (nodes.length >= maxNodes) break;
+  }
+
+  const sigParts = [meta.bundleName || 'unknown', meta.pagePath || 'unknown', String(nodes.length)];
+  for (let i = 0; i < Math.min(nodes.length, 20); i++) {
+    sigParts.push(`${nodes[i].id}:${nodes[i].label}`);
+  }
+  return {
+    bundleName: meta.bundleName || 'unknown',
+    pagePath: meta.pagePath || 'unknown',
+    treeQuality: meta.treeQuality || '',
+    effect: meta.effect || '',
+    nodes,
+    signature: sigParts.join('|'),
+    preview: stateSection.trim().slice(0, 1200)
+  };
+}
+
 async function callLocalJevProxy(payload, signal, timeoutMs = 10000) {
   const url = (process.env.SWAI_JEV_LOCAL_URL || '').trim();
   const token = (process.env.SWAI_JEV_LOCAL_TOKEN || '').trim();
@@ -354,7 +500,7 @@ export function apply(ctx) {
         '- For viewing, opening, or interacting with webpages (including login pages, search engines, articles), ALWAYS prefer the in-app ArkWeb browser tools (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_act`, `browser_evaluate`, `browser_extract_text`). This activates the in-app ArkWeb overlay and performs resilient CDP automation. When Jev System One is enabled, use `browser_act(goal, inputs?)` for fast multi-step DOM navigation without per-step LLM round-trips.',
         '- For WeChat Official Account formatting and draft publishing, use `wechat_render_article` and `wechat_post_draft`.',
         '- Do NOT attempt to launch external browser apps (like com.huawei.hmos.browser) via shell commands or `ui(action="launch_app")` unless explicitly requested by the user.',
-        '- For HarmonyOS UI automation (works generically on ANY installed app without app-specific hardcoding): use `ui` for single exploratory steps (`list_apps`, `launch_app`, `find_and_click` with cached `@ref`/`id`/`text`, `input_text`, `wait_for_ui`, `run_sequence`). Whenever a task involves >=2 predictable UI steps, waits, loops, or list extraction, dynamically write and run a short Python script via `offline_code` using the built-in `import swai_ui as ui` microkernel SDK (`ui.launch`, `ui.wait_click`, `ui.type_text`, `ui.wait_until`, `ui.dismiss_if_present`, `ui.assert_state`, `ui.confirm_required`, wrapped in `ui.run_skill`). When Jev System One is enabled, leverage `ui.act(subgoal)` for exploratory multi-step micro-loops with automatic confidence escalation, `ui.judge(questions)` for single-pass parallel checks (tree-first, zero screenshot when tree is full), `ui.wait_click(..., intent="...", semantic_fallback=True)` for automatic disambiguation/self-healing, `ui.dismiss_if_present(use_jev=True)` for smart popup clearing, and `ui.locate_box()` when visual grounding is needed. Only call `ui(action="ocr")` or `capture_screen` when `TreeQuality` is `sparse`/`empty`, locating unlabeled icons, or recovering from a `swai_ui` Fail-Fast diagnostic. After completing a repeatable multi-step UI task, use `ui_skill_save` (`inspect_trace` -> `save`) to save a reusable 5-section skill.',
+        '- For HarmonyOS UI automation (works generically on ANY installed app without app-specific hardcoding): when Jev System One is enabled and the task is exploratory or needs rapid multi-step clicking/inputting on native apps, prefer `ui_fast_act(goal, bundle_name?, inputs?)` — a zero-CPython-startup direct System One micro-loop that outputs target node indices directly, supports safe 2-step macro-actions, and enforces deterministic high-risk word Floor + Fail-Closed confirmation. For single steps use `ui` (`list_apps`, `launch_app`, `find_and_click` with cached `@ref`/`id`/`text`, `input_text`, `wait_for_ui`, `run_sequence`). Whenever a task involves complex deterministic loops, list extraction, or custom branching, dynamically write and run a short Python script via `offline_code` using `import swai_ui as ui` (`ui.launch`, `ui.wait_click`, `ui.type_text`, `ui.wait_until`, `ui.dismiss_if_present`, `ui.assert_state`, `ui.confirm_required`, `ui.act(subgoal)`, `ui.judge(questions)`, `ui.locate_box()`, wrapped in `ui.run_skill`). Only call `ui(action="ocr")` or `capture_screen` when `TreeQuality` is `sparse`/`empty`, locating unlabeled icons, or recovering from a Fail-Fast diagnostic. After completing a repeatable multi-step UI task, use `ui_skill_save` (`inspect_trace` -> `save`) to save a reusable 5-section skill.',
         '- For native HarmonyOS system capabilities (Calendar, System File Manager / Gallery, Flashlight/Torch, Device Status/Clipboard/Vibration/Screen, Location/Geocoding, Local System Notifications), use the unified `hmos_service` gateway tool instead of simulating taps in those system apps. Load the matching DSH skill (`hmos-calendar`, `hmos-files`, `hmos-notify`, `hmos-device`, `hmos-location`, `hmos-torch`) OR call `hmos_service({ service, action: "help" })` to inspect exact parameter schemas before calling unfamiliar actions.',
         '- For inspecting the current device screen visually (e.g. unlabeled icons, Canvas/WebView/ad screens, or final visual verification), call `capture_screen`. Vision-capable models receive the clean full screenshot inline; text-only models receive the saved file path and can follow up with `ui(action="ocr")` or `ui(action="dump_tree")`.',
         '- You have direct access to `glob` and `grep` (in-process native filesystem search), `read`/`write`/`edit` for workspace files, `bash` for HarmonyOS system commands (runs with `uid=2000` and automatically bridges `/data/storage/` sandbox paths via debug mount), `offline_code` for Python 3.13 / JS V8 execution (supports `code` or workspace `path`, `import hdc`, `import pip`, and `PIL`), and `remote_bash` for multi-host remote server execution via SSH (call `remote_bash({ action: "list" })` to inspect configured SSH servers, `action: "test"` to check connectivity, or pass `server` by id/name/host:port to run commands on a specific host in parallel).'
@@ -440,6 +586,411 @@ export function apply(ctx) {
       const res = await dispatchSwaiTool('ui', args, uiTimeoutMs, { signal: exec?.signal });
       recordUiTrace(String(args?.action || 'unknown'), args, res);
       return { text: res.ok ? (res.output || 'Success') : `Error: ${res.error || 'UI action failed'}` };
+    }
+  }));
+
+  // 1b. Ultra-Fast Direct Native UI Micro-Loop (`ui_fast_act`)
+  ctx.tools.register(defineTool({
+    name: 'ui_fast_act',
+    description: 'Ultra-fast direct HarmonyOS native UI micro-loop powered by Jev System One (zero CPython startup, zero redundant dump_tree, zero per-step main-LLM turns). Selects indexed UI nodes directly for immediate click/type, supports safe 2-step macro-action batching via run_sequence, and enforces deterministic high-risk word Floor + Fail-Closed confirmation.',
+    parameters: {
+      goal: { type: 'string', description: 'Subgoal to achieve on the current HarmonyOS app UI (e.g. "搜索鸿蒙并打开第一条结果")', required: true },
+      bundle_name: { type: 'string', description: 'Optional target app bundle name to isolate layout or launch first' },
+      launch_first: { type: 'boolean', description: 'Launch bundle_name before step 1 and reuse its initial screen tree (default false)' },
+      inputs: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Optional key-value map of preset text inputs (e.g. {"搜索": "HarmonyOS"}) to fill when Jev selects an input field'
+      },
+      auto_send: { type: 'boolean', description: 'Submit with Enter/Send after typing preset text when not using a follow-up button macro (default false)' },
+      max_steps: { type: 'number', description: 'Max System One micro-steps (default 6, range 1-12)' },
+      min_confidence: { type: 'number', description: 'Confidence threshold below which control escalates back to main agent (default 0.72)' },
+      allow_macro: { type: 'boolean', description: 'Allow single-pass 2-step same-screen macro-actions batched into run_sequence (default true)' },
+      confirm_on_risk: { type: 'boolean', description: 'Enforce deterministic high-risk label Floor + Jev Fail-Closed risk guard (default true)' }
+    },
+    output: {
+      schema: TEXT_OUTPUT_SCHEMA,
+      render: renderTextOutput
+    },
+    async execute(args, exec) {
+      const goal = String(args?.goal || '').trim();
+      if (!goal) {
+        return { text: 'Error: Missing required parameter "goal".' };
+      }
+      const bundleName = typeof args?.bundle_name === 'string' && args.bundle_name.trim().length > 0
+        ? args.bundle_name.trim()
+        : undefined;
+      const launchFirst = args?.launch_first === true;
+      const autoSend = args?.auto_send === true;
+      const allowMacro = args?.allow_macro !== false;
+      const confirmOnRisk = args?.confirm_on_risk !== false;
+      const maxSteps = Math.min(12, Math.max(1, Number(args?.max_steps || 6)));
+      const minConf = typeof args?.min_confidence === 'number' && Number.isFinite(args.min_confidence)
+        ? Math.min(0.99, Math.max(0.3, args.min_confidence))
+        : 0.72;
+      const presetInputs = (args?.inputs && typeof args.inputs === 'object' && !Array.isArray(args.inputs))
+        ? args.inputs
+        : {};
+
+      const findPresetText = (node) => {
+        const entries = Object.entries(presetInputs);
+        if (entries.length === 0) return null;
+        if (entries.length === 1) return String(entries[0][1]);
+        const hay = `${node.text} ${node.hint} ${node.desc} ${node.id} ${node.type}`.toLowerCase();
+        for (const [k, v] of entries) {
+          if (hay.includes(String(k).toLowerCase())) {
+            return String(v);
+          }
+        }
+        return null;
+      };
+
+      const stepsLog = [];
+      let lastRawOutput = '';
+      let noChangeStreak = 0;
+
+      if (launchFirst && bundleName) {
+        const launchArgs = { action: 'launch_app', bundle_name: bundleName };
+        const lRes = await dispatchUiBridge(launchArgs, 25000, { signal: exec?.signal });
+        recordUiTrace('launch_app', launchArgs, lRes);
+        if (!lRes?.ok) {
+          return {
+            text: JSON.stringify({
+              status: 'ACTION_FAILED',
+              error: lRes?.error || 'launch_app_failed',
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+        lastRawOutput = lRes.output || '';
+        stepsLog.push({ step: 0, action: 'launch', target: bundleName, confidence: 1.0 });
+      }
+
+      for (let step = 1; step <= maxSteps; step++) {
+        if (exec?.signal?.aborted) {
+          return { text: JSON.stringify({ status: 'ABORTED', steps: stepsLog }, null, 2) };
+        }
+
+        if (!lastRawOutput) {
+          const dumpArgs = { action: 'dump_tree', clickable_only: false, limit: 45 };
+          if (bundleName) dumpArgs.bundle_name = bundleName;
+          const dRes = await dispatchUiBridge(dumpArgs, 25000, { signal: exec?.signal });
+          recordUiTrace('dump_tree', dumpArgs, dRes);
+          if (!dRes?.ok) {
+            return {
+              text: JSON.stringify({
+                status: 'ACTION_FAILED',
+                error: dRes?.error || 'dump_tree_failed',
+                steps: stepsLog
+              }, null, 2)
+            };
+          }
+          lastRawOutput = dRes.output || '';
+        }
+
+        const state = parseUiStateNodes(lastRawOutput, 36);
+        const criteria = {
+          __DONE__: '子目标已经达成，立即停止',
+          __SCROLL_DOWN__: '目标不在当前屏，向下滚动查看更多',
+          __SCROLL_UP__: '向上滚动返回上方内容',
+          __BACK__: '当前页面走偏，返回上一级页面',
+          __BLOCKED__: '遇到登录/验证码/无障碍树缺失/无法判断的异常，交回主模型'
+        };
+        const nodeByKey = new Map();
+        for (let i = 0; i < state.nodes.length; i++) {
+          const n = state.nodes[i];
+          const key = `n${i}`;
+          nodeByKey.set(key, n);
+          const idPart = n.id ? ` id="${n.id}"` : '';
+          const hintPart = n.hint && n.hint !== n.label ? ` hint="${n.hint}"` : '';
+          criteria[key] = `[${n.type}] ${n.label.slice(0, 60)}${hintPart}${idPart}`;
+        }
+
+        const historyStr = stepsLog.length > 0
+          ? stepsLog.slice(-4).map((s) => `#${s.step}:${s.action}(${s.target})`).join('; ')
+          : '无';
+        const stateText = [
+          `[Goal]: ${goal}`,
+          `[App]: ${state.bundleName} | [Page]: ${state.pagePath} | [TreeQuality]: ${state.treeQuality || 'unknown'}`,
+          `[History]: ${historyStr}`,
+          `[Visible Nodes]: ${state.nodes.length}`
+        ].join('\n');
+
+        const questions = {
+          next_action: {
+            type: 'choice',
+            instructions: `子目标：${goal}。直接选择当前屏最应执行的下一步动作或控件编号。`,
+            criteria
+          }
+        };
+        if (confirmOnRisk) {
+          questions.is_irreversible = {
+            type: 'noul',
+            instructions: '即将执行的下一步操作是否涉及支付、转账、下单、删除数据、公开发布或对外发送消息等不可逆高风险提交？',
+            criteria: { true: '涉及不可逆高风险提交', false: '普通安全导航或浏览' }
+          };
+        }
+        if (allowMacro && state.nodes.length >= 2) {
+          const followCriteria = { __NONE__: '无连贯同屏第二步（默认选此项）' };
+          for (const [k, v] of Object.entries(criteria)) {
+            if (k.startsWith('n')) followCriteria[k] = v;
+          }
+          questions.follow_up = {
+            type: 'choice',
+            instructions: '仅当 next_action 不会跳页且当前屏存在明确安全的紧邻第二步（如输入后立刻点同屏“搜索”按钮）时，选出该第二步控件编号；否则务必选 __NONE__。',
+            criteria: followCriteria
+          };
+        }
+
+        const jevRes = await callLocalJevProxy({ state_text: stateText, questions }, exec?.signal, 10000);
+        if (!jevRes?.ok) {
+          return {
+            text: JSON.stringify({
+              status: 'JEV_UNAVAILABLE',
+              reason: jevRes?.reason || jevRes?.error || 'jev_failed',
+              app: state.bundleName,
+              page: state.pagePath,
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        const answers = (jevRes.answers && typeof jevRes.answers === 'object') ? jevRes.answers : jevRes;
+        const { choice, confidence } = extractJevChoice(answers.next_action);
+        if (!choice || confidence < minConf) {
+          return {
+            text: JSON.stringify({
+              status: 'LOW_CONFIDENCE',
+              best_choice: choice,
+              confidence,
+              min_confidence: minConf,
+              app: state.bundleName,
+              page: state.pagePath,
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        if (choice === '__DONE__') {
+          stepsLog.push({ step, action: 'done', target: goal, confidence });
+          return {
+            text: JSON.stringify({
+              status: 'DONE',
+              app: state.bundleName,
+              page: state.pagePath,
+              screen_preview: state.preview,
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        if (choice === '__BLOCKED__') {
+          stepsLog.push({ step, action: 'blocked', target: goal, confidence });
+          return {
+            text: JSON.stringify({
+              status: 'BLOCKED',
+              app: state.bundleName,
+              page: state.pagePath,
+              screen_preview: state.preview,
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        const beforeSig = state.signature;
+        let execRes = null;
+        let stepRecord = null;
+
+        if (choice === '__SCROLL_DOWN__' || choice === '__SCROLL_UP__') {
+          const swipeArgs = { action: 'swipe', direction: choice === '__SCROLL_DOWN__' ? 'up' : 'down' };
+          if (bundleName) swipeArgs.bundle_name = bundleName;
+          execRes = await dispatchUiBridge(swipeArgs, 20000, { signal: exec?.signal });
+          recordUiTrace('swipe', swipeArgs, execRes);
+          stepRecord = { step, action: choice === '__SCROLL_DOWN__' ? 'scroll_down' : 'scroll_up', target: 'screen', confidence };
+        } else if (choice === '__BACK__') {
+          const backArgs = { action: 'back' };
+          execRes = await dispatchUiBridge(backArgs, 15000, { signal: exec?.signal });
+          recordUiTrace('back', backArgs, execRes);
+          stepRecord = { step, action: 'back', target: 'system', confidence };
+        } else if (nodeByKey.has(choice)) {
+          const primary = nodeByKey.get(choice);
+          const primaryRisk = evaluateUiActionRisk(primary, answers.is_irreversible, { confirmOnRisk });
+          if (primaryRisk.blocked) {
+            return {
+              text: JSON.stringify({
+                status: 'CONFIRM_REQUIRED',
+                reason: primaryRisk.reason,
+                target: { ref: primary.ref, type: primary.type, label: primary.label, cx: primary.cx, cy: primary.cy },
+                app: state.bundleName,
+                page: state.pagePath,
+                steps: stepsLog
+              }, null, 2)
+            };
+          }
+
+          let presetText = null;
+          if (primary.isInput) {
+            presetText = findPresetText(primary);
+            if (presetText === null) {
+              return {
+                text: JSON.stringify({
+                  status: 'NEED_INPUT',
+                  element: { ref: primary.ref, type: primary.type, label: primary.label, cx: primary.cx, cy: primary.cy },
+                  app: state.bundleName,
+                  page: state.pagePath,
+                  steps: stepsLog
+                }, null, 2)
+              };
+            }
+          }
+
+          // Optional safe 2-step same-screen macro batching into a single run_sequence call
+          let followNode = null;
+          if (allowMacro && answers.follow_up) {
+            const fChoice = extractJevChoice(answers.follow_up);
+            if (
+              fChoice.choice &&
+              fChoice.choice !== '__NONE__' &&
+              fChoice.choice !== choice &&
+              fChoice.confidence >= minConf &&
+              nodeByKey.has(fChoice.choice)
+            ) {
+              const cand = nodeByKey.get(fChoice.choice);
+              const followRisk = evaluateUiActionRisk(cand, answers.is_irreversible, { confirmOnRisk });
+              if (!cand.isInput && !primaryRisk.blocked && !followRisk.blocked) {
+                followNode = cand;
+              }
+            }
+          }
+
+          if (followNode) {
+            const seqSteps = [];
+            if (primary.isInput) {
+              seqSteps.push({
+                op: 'type',
+                x: primary.cx,
+                y: primary.cy,
+                text: presetText,
+                clear_first: true,
+                auto_send: false,
+                delay_ms: 100
+              });
+            } else {
+              seqSteps.push({ op: 'tap', x: primary.cx, y: primary.cy, delay_ms: 100 });
+            }
+            seqSteps.push({ op: 'tap', x: followNode.cx, y: followNode.cy });
+            const seqArgs = { action: 'run_sequence', steps: seqSteps };
+            if (bundleName) seqArgs.bundle_name = bundleName;
+            execRes = await dispatchUiBridge(seqArgs, 30000, { signal: exec?.signal });
+            recordUiTrace('run_sequence', seqArgs, execRes);
+            stepRecord = {
+              step,
+              action: primary.isInput ? 'macro_type_tap' : 'macro_tap_tap',
+              target: `${primary.ref}:${primary.label} -> ${followNode.ref}:${followNode.label}`,
+              confidence
+            };
+          } else if (primary.isInput) {
+            const inputArgs = {
+              action: 'input_text',
+              x: primary.cx,
+              y: primary.cy,
+              content: presetText,
+              clear_first: true,
+              auto_send: autoSend
+            };
+            if (bundleName) inputArgs.bundle_name = bundleName;
+            execRes = await dispatchUiBridge(inputArgs, 25000, { signal: exec?.signal });
+            recordUiTrace('input_text', inputArgs, execRes);
+            stepRecord = { step, action: 'type', target: `${primary.ref}:${primary.label}`, confidence };
+          } else {
+            const clickArgs = { action: 'click_point', x: primary.cx, y: primary.cy };
+            if (bundleName) clickArgs.bundle_name = bundleName;
+            execRes = await dispatchUiBridge(clickArgs, 20000, { signal: exec?.signal });
+            recordUiTrace('click_point', clickArgs, execRes);
+            stepRecord = {
+              step,
+              action: 'tap',
+              target: `${primary.ref}:${primary.label}`,
+              coords: [primary.cx, primary.cy],
+              confidence
+            };
+          }
+        } else {
+          return {
+            text: JSON.stringify({
+              status: 'BLOCKED',
+              reason: `Unknown choice: ${choice}`,
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        if (!execRes?.ok) {
+          return {
+            text: JSON.stringify({
+              status: 'ACTION_FAILED',
+              error: execRes?.error || 'ui_action_failed',
+              steps: stepsLog
+            }, null, 2)
+          };
+        }
+
+        lastRawOutput = execRes.output || '';
+        let afterState = parseUiStateNodes(lastRawOutput, 36);
+        let noEffect = afterState.effect.startsWith('NO_EFFECT') || (afterState.nodes.length > 0 && afterState.signature === beforeSig);
+        if (noEffect && !exec?.signal?.aborted) {
+          await sleepAbortable(NO_EFFECT_RETRY_DELAY_MS, exec?.signal);
+          if (!exec?.signal?.aborted) {
+            const retryArgs = { action: 'dump_tree' };
+            if (bundleName) retryArgs.bundle_name = bundleName;
+            const retryRes = await dispatchUiBridge(retryArgs, 15000, { signal: exec?.signal });
+            recordUiTrace('dump_tree_retry', retryArgs, retryRes);
+            if (stepRecord) stepRecord.retried = true;
+            if (retryRes?.ok && retryRes.output) {
+              const retryState = parseUiStateNodes(retryRes.output, 36);
+              const retryChanged = retryState.nodes.length > 0 &&
+                retryState.signature !== beforeSig &&
+                !retryState.effect.startsWith('NO_EFFECT');
+              if (retryChanged) {
+                lastRawOutput = retryRes.output;
+                afterState = retryState;
+                noEffect = false;
+              }
+            }
+          }
+        }
+        if (stepRecord) {
+          stepRecord.changed = !noEffect;
+          stepsLog.push(stepRecord);
+        }
+        if (noEffect) {
+          noChangeStreak += 1;
+          if (noChangeStreak >= 2) {
+            return {
+              text: JSON.stringify({
+                status: 'STUCK',
+                app: afterState.bundleName,
+                page: afterState.pagePath,
+                screen_preview: afterState.preview,
+                steps: stepsLog
+              }, null, 2)
+            };
+          }
+        } else {
+          noChangeStreak = 0;
+        }
+      }
+
+      const finalState = parseUiStateNodes(lastRawOutput, 36);
+      return {
+        text: JSON.stringify({
+          status: 'MAX_STEPS',
+          app: finalState.bundleName,
+          page: finalState.pagePath,
+          screen_preview: finalState.preview,
+          steps: stepsLog
+        }, null, 2)
+      };
     }
   }));
 

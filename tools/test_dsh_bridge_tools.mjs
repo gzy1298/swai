@@ -269,6 +269,48 @@ async function runTests() {
     assert.equal(disabledJson.reason, 'jev_disabled');
     for (const cb of disposeHooks) cb();
 
+    // Verify OpenRouter /v1/decisions support & explicit LTSafe jev-1.16.0 version pinning
+    assert.equal(swaiJevMod.detectProvider('auto', 'https://openrouter.ai/api/v1/decisions'), 'openrouter');
+    assert.equal(swaiJevMod.detectProvider('auto', 'https://api.typesafe.ai/v1/decisions'), 'typesafe');
+    const prevSwaiJevProvider = process.env.SWAI_JEV_PROVIDER;
+    const prevOrKey = process.env.OPENROUTER_API_KEY;
+    try {
+      process.env.SWAI_JEV_PROVIDER = 'openrouter';
+      process.env.OPENROUTER_API_KEY = 'sk-or-test-key';
+      const orCfg = swaiJevMod.resolveRuntimeConfig({ enabled: true, model: 'jev-latest' });
+      assert.equal(orCfg.provider, 'openrouter');
+      assert.equal(orCfg.baseUrl, 'https://openrouter.ai/api/v1/decisions');
+      assert.equal(orCfg.model, 'typesafe/jev-1.16.0', 'must pin jev-latest to LTSafe jev-1.16.0');
+      assert.equal(orCfg.apiKey, 'sk-or-test-key');
+
+      const orReq = swaiJevMod.buildSystemOneRequest({
+        baseUrl: '',
+        provider: 'openrouter',
+        apiKey: 'sk-or-test-key',
+        model: 'jev-latest',
+        stateText: 'Home screen',
+        questions: { q: { type: 'noul', instructions: 'risk?' } }
+      });
+      assert.equal(orReq.url, 'https://openrouter.ai/api/v1/decisions');
+      assert.equal(orReq.body.model, 'typesafe/jev-1.16.0');
+      assert.equal(orReq.headers.Authorization, 'Bearer sk-or-test-key');
+      assert.equal(orReq.headers['ark-beta-systemone-api'], undefined);
+      assert.equal(orReq.headers['TypeSafe-Danger-Zone-Images'], undefined);
+
+      const tsCfg = swaiJevMod.resolveRuntimeConfig({
+        enabled: true,
+        provider: 'typesafe',
+        baseUrl: 'https://api.typesafe.ai/v1/decisions',
+        model: 'jev-latest'
+      });
+      assert.equal(tsCfg.model, 'jev-1.16.0', 'typesafe must pin jev-latest to LTSafe jev-1.16.0');
+    } finally {
+      if (prevSwaiJevProvider === undefined) delete process.env.SWAI_JEV_PROVIDER;
+      else process.env.SWAI_JEV_PROVIDER = prevSwaiJevProvider;
+      if (prevOrKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevOrKey;
+    }
+
     // Verify source bridge matches zipped bridge
     assert.equal(
       fs.readFileSync(path.join(BRIDGE_DIR, 'swai-tools.mjs'), 'utf8'),
@@ -342,7 +384,7 @@ async function runTests() {
 
     swaiToolsMod.apply(mockCtx);
 
-    // Verify exact 15 registered tools (4 native + 7 browser_* incl. browser_act + 2 wechat_* + ui_skill_save + hmos_service)
+    // Verify exact 16 registered tools (5 native incl. ui_fast_act + 7 browser_* incl. browser_act + 2 wechat_* + ui_skill_save + hmos_service)
     assert.deepEqual(
       [...registered.keys()].sort(),
       [
@@ -358,15 +400,17 @@ async function runTests() {
         'offline_code',
         'remote_bash',
         'ui',
+        'ui_fast_act',
         'ui_skill_save',
         'wechat_post_draft',
         'wechat_render_article'
       ],
-      'swai-tools should register exactly 15 unified tools'
+      'swai-tools should register exactly 16 unified tools'
     );
     assert.equal(promptSections.length, 1);
     assert.ok(promptSections[0].text().includes('browser_navigate'));
     assert.ok(promptSections[0].text().includes('browser_act'));
+    assert.ok(promptSections[0].text().includes('ui_fast_act'));
     assert.ok(promptSections[0].text().includes('ui.act('));
     assert.ok(!promptSections[0].text().includes('mcp__swai__'));
     assert.ok(promptSections[0].text().includes('capture_screen'));
@@ -956,6 +1000,242 @@ async function runTests() {
       if (prevJevTok === undefined) delete process.env.SWAI_JEV_LOCAL_TOKEN;
       else process.env.SWAI_JEV_LOCAL_TOKEN = prevJevTok;
       await new Promise((r) => mockJevServer.close(r));
+    }
+
+    // Verify ui_fast_act direct System One micro-loop:
+    // 1) Direct index tap + state reuse (zero extra dump_tree) -> DONE
+    // 2) Same-screen 2-step macro-action (type + tap Search) batched into single run_sequence
+    // 3) Deterministic high-risk label Floor blocks "立即支付" even when Jev risk is low
+    // 4) Fail-Closed blocks mutating click when Jev omits/corrupts is_irreversible
+    const uiFastActTool = registered.get('ui_fast_act');
+    assert.ok(uiFastActTool, 'ui_fast_act tool should be registered');
+    const pageOneDump = [
+      'Screen: 1256x2760 | App: com.example.shop | Page: pages/Home | TreeQuality: full | Nodes: 3',
+      '@0 [SearchField] hint="搜索商品" id="search_input" center=(520,210) clickable',
+      '@1 [Button] text="搜索" id="search_btn" center=(1080,210) clickable',
+      '@2 [Button] text="立即支付" id="pay_btn" center=(628,2400) clickable'
+    ].join('\n');
+    const pageTwoPost = [
+      'Clicked -> click at (1080, 210)',
+      '',
+      '[ACTION EFFECT]: TRANSITIONED (新页面/视图已加载，节点数: 2)',
+      '',
+      '[Post-Action Screen State]:',
+      'Screen: 1256x2760 | App: com.example.shop | Page: pages/Result | TreeQuality: full | Nodes: 2',
+      '@0 [Text] text="鸿蒙手机" center=(400,500)',
+      '@1 [Button] text="加入收藏" center=(900,500) clickable'
+    ].join('\n');
+
+    let uiJevSeq = 0;
+    const mockUiJevServer = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        uiJevSeq += 1;
+        let answers;
+        if (body.state_text.includes('RiskFloorGoal')) {
+          answers = {
+            next_action: { choice: { n2: 0.96 } },
+            is_irreversible: { noul: 0.05 }, // Jev under-scored risk; deterministic Floor must still block!
+            follow_up: { choice: { __NONE__: 0.99 } }
+          };
+        } else if (body.state_text.includes('FailClosedGoal')) {
+          answers = {
+            next_action: { choice: { n1: 0.95 } },
+            is_irreversible: { broken: 'not_a_number' }, // Malformed verdict -> Fail-Closed!
+            follow_up: { choice: { __NONE__: 0.99 } }
+          };
+        } else if (body.state_text.includes('FollowUpFloorGoal')) {
+          answers = {
+            next_action: { choice: { n0: 0.94 } },
+            is_irreversible: { noul: 0.02 },
+            follow_up: { choice: { n2: 0.95 } } // n2 is "立即支付" -> macro batching must drop follow_up!
+          };
+        } else if (body.state_text.includes('FollowUpHighRiskGoal')) {
+          answers = {
+            next_action: { choice: { n0: 0.94 } },
+            is_irreversible: { noul: 0.85 }, // High risk -> primary & follow_up must both be blocked!
+            follow_up: { choice: { n1: 0.93 } }
+          };
+        } else if (body.state_text.includes('NoEffectRecoverGoal') || body.state_text.includes('NoEffectStuckGoal')) {
+          answers = body.state_text.includes('pages/Home')
+            ? {
+                next_action: { choice: { n1: 0.95 } },
+                is_irreversible: { noul: 0.02 },
+                follow_up: { choice: { __NONE__: 0.99 } }
+              }
+            : {
+                next_action: { choice: { __DONE__: 0.97 } },
+                is_irreversible: { noul: 0.01 },
+                follow_up: { choice: { __NONE__: 0.99 } }
+              };
+        } else if (body.state_text.includes('MacroSearchGoal')) {
+          if (body.state_text.includes('pages/Home')) {
+            answers = {
+              next_action: { choice: { n0: 0.94 } },
+              is_irreversible: { noul: 0.02 },
+              follow_up: { choice: { n1: 0.92 } }
+            };
+          } else {
+            answers = {
+              next_action: { choice: { __DONE__: 0.98 } },
+              is_irreversible: { noul: 0.01 },
+              follow_up: { choice: { __NONE__: 0.99 } }
+            };
+          }
+        } else {
+          answers = body.state_text.includes('pages/Home')
+            ? {
+                next_action: { choice: { n1: 0.95 } },
+                is_irreversible: { noul: 0.02 },
+                follow_up: { choice: { __NONE__: 0.99 } }
+              }
+            : {
+                next_action: { choice: { __DONE__: 0.97 } },
+                is_irreversible: { noul: 0.01 },
+                follow_up: { choice: { __NONE__: 0.99 } }
+              };
+        }
+        const out = JSON.stringify({ ok: true, answers });
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(out) });
+        res.end(out);
+      });
+    });
+    await new Promise((r) => mockUiJevServer.listen(0, '127.0.0.1', r));
+    const mockUiJevPort = mockUiJevServer.address().port;
+    const prevUiJevUrl = process.env.SWAI_JEV_LOCAL_URL;
+    const prevUiJevTok = process.env.SWAI_JEV_LOCAL_TOKEN;
+    const uiCalls = [];
+    try {
+      process.env.SWAI_JEV_LOCAL_URL = `http://127.0.0.1:${mockUiJevPort}/decide`;
+      process.env.SWAI_JEV_LOCAL_TOKEN = 'test-ui-fast-act-tok';
+      swaiToolsMod._setUiDispatcherForTest(async (uiArgs) => {
+        uiCalls.push(uiArgs);
+        if (uiArgs.action === 'dump_tree') {
+          return { ok: true, output: pageOneDump };
+        }
+        return { ok: true, output: pageTwoPost };
+      });
+
+      // 1) Single-step tap + reuse post-action tree (only 1 dump_tree, 1 click_point)
+      const directRes = JSON.parse((await uiFastActTool.execute({ goal: '点击搜索按钮', max_steps: 4 }, {})).text);
+      assert.equal(directRes.status, 'DONE');
+      assert.deepEqual(directRes.steps.map((s) => s.action), ['tap', 'done']);
+      assert.equal(uiCalls.filter((c) => c.action === 'dump_tree').length, 1);
+      assert.equal(uiCalls[1].action, 'click_point');
+      assert.equal(uiCalls[1].x, 1080);
+      assert.equal(uiCalls[1].y, 210);
+
+      // 2) Macro-action batches type + tap Search into a single run_sequence call
+      uiCalls.length = 0;
+      const macroRes = JSON.parse((await uiFastActTool.execute({
+        goal: 'MacroSearchGoal: 搜索鸿蒙手机',
+        inputs: { 搜索: '鸿蒙手机' },
+        max_steps: 4
+      }, {})).text);
+      assert.equal(macroRes.status, 'DONE');
+      assert.deepEqual(macroRes.steps.map((s) => s.action), ['macro_type_tap', 'done']);
+      const seqCall = uiCalls.find((c) => c.action === 'run_sequence');
+      assert.ok(seqCall, 'macro-action should dispatch a single run_sequence');
+      assert.equal(seqCall.steps.length, 2);
+      assert.equal(seqCall.steps[0].op, 'type');
+      assert.equal(seqCall.steps[0].text, '鸿蒙手机');
+      assert.equal(seqCall.steps[1].op, 'tap');
+      assert.equal(seqCall.steps[1].x, 1080);
+
+      // 3) Deterministic high-risk word Floor blocks "立即支付" even when Jev noul=0.05
+      uiCalls.length = 0;
+      const floorRes = JSON.parse((await uiFastActTool.execute({ goal: 'RiskFloorGoal' }, {})).text);
+      assert.equal(floorRes.status, 'CONFIRM_REQUIRED');
+      assert.ok(floorRes.reason.startsWith('risk_floor_matched:'));
+      assert.equal(uiCalls.filter((c) => c.action !== 'dump_tree').length, 0, 'Floor must halt before any click');
+
+      // 4) Fail-Closed blocks mutating click when Jev returns malformed is_irreversible
+      uiCalls.length = 0;
+      const fcRes = JSON.parse((await uiFastActTool.execute({ goal: 'FailClosedGoal' }, {})).text);
+      assert.equal(fcRes.status, 'CONFIRM_REQUIRED');
+      assert.equal(fcRes.reason, 'fail_closed_invalid_risk_verdict');
+      assert.equal(uiCalls.filter((c) => c.action !== 'dump_tree').length, 0, 'Fail-Closed must halt before any click');
+
+      // 5) follow_up targeting high-risk node ("立即支付") must NOT be batched into run_sequence
+      uiCalls.length = 0;
+      const followFloorRes = JSON.parse((await uiFastActTool.execute({
+        goal: 'FollowUpFloorGoal',
+        inputs: { 搜索: '鸿蒙手机' },
+        max_steps: 2
+      }, {})).text);
+      assert.equal(followFloorRes.steps[0].action, 'type', 'high-risk follow_up must be downgraded to single-step type');
+      assert.equal(uiCalls.some((c) => c.action === 'run_sequence'), false, 'must not batch high-risk follow_up');
+
+      // 6) High Jev is_irreversible probability blocks before any action or follow_up macro
+      uiCalls.length = 0;
+      const followRiskRes = JSON.parse((await uiFastActTool.execute({
+        goal: 'FollowUpHighRiskGoal',
+        inputs: { 搜索: '鸿蒙手机' },
+        max_steps: 2
+      }, {})).text);
+      assert.equal(followRiskRes.status, 'CONFIRM_REQUIRED');
+      assert.ok(followRiskRes.reason.startsWith('jev_high_risk('));
+      assert.equal(uiCalls.filter((c) => c.action !== 'dump_tree').length, 0);
+
+      // 7) NO_EFFECT adaptive retry: initial NO_EFFECT -> delayed dump_tree transitions -> recovers & DONE
+      const noEffectPost = [
+        'Clicked -> click at (1080, 210)',
+        '',
+        '[ACTION EFFECT]: NO_EFFECT (界面无明显变化)',
+        '',
+        '[Post-Action Screen State]:',
+        pageOneDump
+      ].join('\n');
+      let dumpCount = 0;
+      uiCalls.length = 0;
+      swaiToolsMod._setUiDispatcherForTest(async (uiArgs) => {
+        uiCalls.push(uiArgs);
+        if (uiArgs.action === 'dump_tree') {
+          dumpCount += 1;
+          return { ok: true, output: dumpCount === 1 ? pageOneDump : pageTwoPost };
+        }
+        return { ok: true, output: noEffectPost };
+      });
+      const recoverRes = JSON.parse((await uiFastActTool.execute({
+        goal: 'NoEffectRecoverGoal',
+        max_steps: 4
+      }, {})).text);
+      assert.equal(recoverRes.status, 'DONE');
+      assert.equal(recoverRes.steps[0].retried, true, 'should mark retried=true on adaptive dump_tree retry');
+      assert.equal(recoverRes.steps[0].changed, true, 'recovered retry should clear NO_EFFECT');
+      assert.equal(uiCalls.filter((c) => c.action === 'dump_tree').length, 2, 'initial dump + 1 adaptive retry');
+
+      // 8) NO_EFFECT adaptive retry: retry still unchanged -> counts streak -> STUCK after 2 steps
+      dumpCount = 0;
+      uiCalls.length = 0;
+      swaiToolsMod._setUiDispatcherForTest(async (uiArgs) => {
+        uiCalls.push(uiArgs);
+        if (uiArgs.action === 'dump_tree') {
+          dumpCount += 1;
+          return { ok: true, output: pageOneDump };
+        }
+        return { ok: true, output: noEffectPost };
+      });
+      const stuckRes = JSON.parse((await uiFastActTool.execute({
+        goal: 'NoEffectStuckGoal',
+        max_steps: 5
+      }, {})).text);
+      assert.equal(stuckRes.status, 'STUCK');
+      assert.equal(stuckRes.steps.length, 2);
+      assert.equal(stuckRes.steps[0].retried, true);
+      assert.equal(stuckRes.steps[0].changed, false);
+      assert.equal(stuckRes.steps[1].retried, true);
+      assert.equal(stuckRes.steps[1].changed, false);
+      assert.equal(uiCalls.filter((c) => c.action === 'dump_tree').length, 3, '1 initial dump + 2 retries');
+    } finally {
+      swaiToolsMod._setUiDispatcherForTest(null);
+      if (prevUiJevUrl === undefined) delete process.env.SWAI_JEV_LOCAL_URL;
+      else process.env.SWAI_JEV_LOCAL_URL = prevUiJevUrl;
+      if (prevUiJevTok === undefined) delete process.env.SWAI_JEV_LOCAL_TOKEN;
+      else process.env.SWAI_JEV_LOCAL_TOKEN = prevUiJevTok;
+      await new Promise((r) => mockUiJevServer.close(r));
     }
 
     console.log(
