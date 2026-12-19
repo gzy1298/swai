@@ -19,8 +19,8 @@ import { BridgeController } from '../../common/BridgeController';
 const DOMAIN: number = 0x0001;
 const TAG: string = 'AgentWorkspace';
 const DSH_RUNTIME_VERSION: string = '0.3.0-rc.4';
-const DSH_ARCHIVE_STAMP: string = '0.3.0-rc.4-slim1-bundle4-connectors';
-const DSH_PATCH_STAMP: string = '0.3.0-rc.4-perf45-connectors';
+const DSH_ARCHIVE_STAMP: string = '0.3.0-rc.4-slim1-bundle9-wb-asr-spin';
+const DSH_PATCH_STAMP: string = '0.3.0-rc.4-perf50-wb-asr-spin';
 const BUILTIN_DSH_SKILLS: string[] = [
   'hmos-calendar',
   'hmos-files',
@@ -403,8 +403,8 @@ export class AgentWorkspace {
       // ignore
     }
 
-    // Ensure default web bundles, @deepseek-ai/dsh-client-ui-connectors, and @changfenhuang/dsh-genui
-    // are enabled in $DSH_HOME/profiles/web/package.json (dsh.profile.bundles)
+    // Ensure default web bundles, @deepseek-ai/dsh-client-ui-connectors, @changfenhuang/dsh-genui,
+    // and dsh-voice-input-wb-asr are enabled in $DSH_HOME/profiles/web/package.json (dsh.profile.bundles)
     try {
       const webProfileDir = `${this.context.filesDir}/workspace/.dsh/profiles/web`;
       const webPkgPath = `${webProfileDir}/package.json`;
@@ -461,6 +461,15 @@ export class AgentWorkspace {
         bundles.push('@changfenhuang/dsh-genui');
         webPkgDirty = true;
       }
+      if (!depsObj['dsh-voice-input-wb-asr']) {
+        depsObj['dsh-voice-input-wb-asr'] = '0.10.1';
+        pkgObj['dependencies'] = depsObj;
+        webPkgDirty = true;
+      }
+      if (bundles.indexOf('dsh-voice-input-wb-asr') < 0) {
+        bundles.push('dsh-voice-input-wb-asr');
+        webPkgDirty = true;
+      }
       if (webPkgDirty) {
         profileObj['bundles'] = bundles;
         dshObj['profile'] = profileObj;
@@ -472,7 +481,7 @@ export class AgentWorkspace {
         } finally {
           fs.closeSync(pf);
         }
-        hilog.info(DOMAIN, TAG, 'Enabled connectors & genui bundles in %{public}s', webPkgPath);
+        hilog.info(DOMAIN, TAG, 'Enabled connectors, genui & wb-asr bundles in %{public}s', webPkgPath);
       }
     } catch (_bundleErr) {
       hilog.warn(DOMAIN, TAG, 'Failed to register default bundles in web profile: %{public}s', `${_bundleErr}`);

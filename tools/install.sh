@@ -75,6 +75,8 @@ if [ -n "$TOKEN_ID" ]; then
     echo "==> granting calendar permissions (token: $TOKEN_ID)"
     "$HDC" -t "$TARGET" shell "atm perm -g -i $TOKEN_ID -p ohos.permission.READ_CALENDAR" || true
     "$HDC" -t "$TARGET" shell "atm perm -g -i $TOKEN_ID -p ohos.permission.WRITE_CALENDAR" || true
+    echo "==> granting microphone permission (token: $TOKEN_ID)"
+    "$HDC" -t "$TARGET" shell "atm perm -g -i $TOKEN_ID -p ohos.permission.MICROPHONE" || true
 fi
 
 echo "==> launching application"

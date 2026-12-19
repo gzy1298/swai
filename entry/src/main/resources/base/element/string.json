@@ -67,6 +67,10 @@
     {
       "name": "permission_write_calendar_desc",
       "value": "用于在系统日历中创建、修改和删除日程与提醒"
+    },
+    {
+      "name": "permission_microphone_desc",
+      "value": "用于在对话输入框中按住说话进行语音识别输入"
     }
   ]
 }

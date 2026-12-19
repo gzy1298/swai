@@ -5,6 +5,7 @@
  */
 import common from '@ohos.app.ability.common';
 import type Want from '@ohos.app.ability.Want';
+import { abilityAccessCtrl, Permissions } from '@kit.AbilityKit';
 import hilog from '@ohos.hilog';
 import promptAction from '@ohos.promptAction';
 import pasteboard from '@ohos.pasteboard';
@@ -292,6 +293,61 @@ struct Index {
     const localHost = `http://localhost:${this.dshEnginePort}`;
     return url === localIp || url.startsWith(`${localIp}/`) || url.startsWith(`${localIp}?`) ||
       url === localHost || url.startsWith(`${localHost}/`) || url.startsWith(`${localHost}?`);
+  }
+
+  private handleDshWebPermissionRequest(event?: OnPermissionRequestEvent): void {
+    if (!event || !event.request) {
+      return;
+    }
+    const req = event.request;
+    let origin = '';
+    let resources: string[] = [];
+    try {
+      origin = req.getOrigin() || '';
+      resources = req.getAccessibleResource() || [];
+    } catch (_e) {
+      req.deny();
+      return;
+    }
+    const isLoopbackOrigin = this.isAllowedDshUrl(origin)
+      || origin.startsWith('http://127.0.0.1:')
+      || origin.startsWith('http://localhost:');
+    if (!isLoopbackOrigin) {
+      hilog.warn(0x3F00, 'Index', '[DshPerm] Denied WebView permission for untrusted origin: %{public}s', origin);
+      req.deny();
+      return;
+    }
+    const needsMic = resources.indexOf(ProtectedResourceType.AUDIO_CAPTURE) >= 0
+      || resources.indexOf('TYPE_AUDIO_CAPTURE') >= 0;
+    if (!needsMic) {
+      req.grant(resources);
+      return;
+    }
+    const ctx = this.context;
+    if (!ctx) {
+      req.deny();
+      return;
+    }
+    const micPerms: Permissions[] = ['ohos.permission.MICROPHONE'];
+    try {
+      const atManager = abilityAccessCtrl.createAtManager();
+      atManager.requestPermissionsFromUser(ctx, micPerms).then((res) => {
+        const granted = res && Array.isArray(res.authResults) && res.authResults.length > 0 && res.authResults[0] === 0;
+        if (granted) {
+          hilog.info(0x3F00, 'Index', '[DshPerm] Granted MICROPHONE for DSH WebView origin=%{public}s', origin);
+          req.grant(resources);
+        } else {
+          hilog.warn(0x3F00, 'Index', '[DshPerm] User denied MICROPHONE for DSH WebView origin=%{public}s', origin);
+          req.deny();
+        }
+      }).catch((err: Object) => {
+        hilog.error(0x3F00, 'Index', '[DshPerm] requestPermissionsFromUser failed: %{public}s', `${err}`);
+        req.deny();
+      });
+    } catch (err) {
+      hilog.error(0x3F00, 'Index', '[DshPerm] Failed to createAtManager: %{public}s', `${err}`);
+      req.deny();
+    }
   }
 
   private recoverDshWebviewIfHijacked(reason: string): boolean {
@@ -1742,6 +1798,9 @@ struct Index {
             .onInterceptRequest((event?: OnInterceptRequestEvent): WebResourceResponse => {
               const intercepted = this.interceptDshStaticAsset(event);
               return (intercepted ?? null) as WebResourceResponse;
+            })
+            .onPermissionRequest((event?: OnPermissionRequestEvent): void => {
+              this.handleDshWebPermissionRequest(event);
             })
             .onLoadIntercept((event): boolean => {
               if (!event || !event.data || this.dshEnginePort <= 0) {

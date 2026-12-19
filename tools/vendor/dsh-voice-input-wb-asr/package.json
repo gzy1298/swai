@@ -1,0 +1,65 @@
+{
+  "name": "dsh-voice-input-wb-asr",
+  "version": "0.10.1",
+  "description": "Free WorkBuddy (wb-asr) cloud speech recognition for dsh: a hold-to-talk composer microphone that types into the input box as you speak, and wb_transcribe for batch transcription of long audio and video (free: WorkBuddy does not bill speech input)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.0-rc.1 <0.4.0"
+  },
+  "keywords": ["dsh", "dsh-plugin", "voice", "speech-to-text", "asr", "workbuddy", "microphone"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baibiaowang/dsh-voice-input-wb-asr.git"
+  },
+  "homepage": "https://github.com/baibiaowang/dsh-voice-input-wb-asr#readme",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "test-shim.mjs",
+    "test-resolve.mjs",
+    "test-stream.mjs",
+    "test-region.mjs",
+    "test-region-gate.mjs",
+    "test-standalone.mjs",
+    "test-client-alt.mjs",
+    "test-settings-render.mjs",
+    "test-host-gate.mjs",
+    "test-stream-sse.mjs",
+    "batch.mjs",
+    "wb-batch.sh",
+    "transcribe-core.mjs",
+    "transcribe-tool.mjs"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

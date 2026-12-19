@@ -21,6 +21,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BRIDGE_SRC_DIR = path.join(REPO_ROOT, 'entry/src/main/resources/rawfile/dsh_bridge');
+const WB_ASR_VENDOR_DIR = path.join(REPO_ROOT, 'tools/vendor/dsh-voice-input-wb-asr');
 const OUT_ZIP = path.join(REPO_ROOT, 'entry/src/main/resources/rawfile/dsh-runtime.zip');
 
 const dshVersion = process.argv[2] || '0.3.0-rc.4';
@@ -553,6 +554,12 @@ process.stdout.write = function(chunk, ...rest) {
       pkgImports.set(fullName, deps);
     }
   }
+  const wbAsrNmDir = path.join(nodeModulesDir, 'dsh-voice-input-wb-asr');
+  if (fs.existsSync(wbAsrNmDir)) {
+    const deps = new Set();
+    scanPkgImports(wbAsrNmDir, deps);
+    pkgImports.set('dsh-voice-input-wb-asr', deps);
+  }
   const bridgeDir = path.join(stagingDir, 'bridge');
   if (fs.existsSync(bridgeDir)) {
     const bridgeDeps = new Set();
@@ -742,6 +749,17 @@ function main() {
     }
     rmRf(path.join(staging, 'package-lock.json'));
 
+    // Copy vendored dsh-voice-input-wb-asr plugin into runtime node_modules
+    let wbAsrVersion = null;
+    if (fs.existsSync(WB_ASR_VENDOR_DIR)) {
+      const wbAsrDst = path.join(staging, 'node_modules/dsh-voice-input-wb-asr');
+      rmRf(wbAsrDst);
+      fs.cpSync(WB_ASR_VENDOR_DIR, wbAsrDst, { recursive: true });
+      const wbPkg = JSON.parse(fs.readFileSync(path.join(wbAsrDst, 'package.json'), 'utf8'));
+      wbAsrVersion = wbPkg.version || '0.10.1';
+      console.log(`[build_dsh_runtime] Bundled vendored dsh-voice-input-wb-asr@${wbAsrVersion}`);
+    }
+
     // Copy bridge scripts
     const bridgeDest = path.join(staging, 'bridge');
     fs.mkdirSync(bridgeDest, { recursive: true });
@@ -772,15 +790,18 @@ function main() {
       console.log('[build_dsh_runtime] Pre-stubbed node-addon-system/lib/flock.js');
     }
 
-    // Register bundled @changfenhuang/dsh-genui in @deepseek-ai/dsh/package.json so dsh plugin-manager
-    // recognizes it as an installation-shipped bundle resolved from runtime node_modules.
+    // Register bundled @changfenhuang/dsh-genui and dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json
+    // so dsh plugin-manager recognizes them as installation-shipped bundles resolved from runtime node_modules.
     const dshPkgPath = path.join(staging, 'node_modules/@deepseek-ai/dsh/package.json');
     if (fs.existsSync(dshPkgPath)) {
       const dshPkg = JSON.parse(fs.readFileSync(dshPkgPath, 'utf8'));
       dshPkg.dependencies = dshPkg.dependencies || {};
       dshPkg.dependencies['@changfenhuang/dsh-genui'] = '0.18.0';
+      if (wbAsrVersion) {
+        dshPkg.dependencies['dsh-voice-input-wb-asr'] = wbAsrVersion;
+      }
       fs.writeFileSync(dshPkgPath, JSON.stringify(dshPkg, null, 2) + '\n');
-      console.log('[build_dsh_runtime] Registered @changfenhuang/dsh-genui in @deepseek-ai/dsh/package.json');
+      console.log('[build_dsh_runtime] Registered @changfenhuang/dsh-genui & dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json');
     }
     // Allow bundled @changfenhuang/dsh-genui@0.18.0 to load on dsh 0.3.x without manual exemption
     const genuiPkgPath = path.join(staging, 'node_modules/@changfenhuang/dsh-genui/package.json');
