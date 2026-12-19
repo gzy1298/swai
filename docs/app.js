@@ -382,7 +382,7 @@
     onFxChangeCallbacks.push(restartCanvas);
   }
 
-  // ==================== 5. 4-Screen 3D Phone Deck ====================
+  // ==================== 5. 3D Phone Deck ====================
   const phoneScene = document.getElementById('phone-scene');
   const phoneRig = document.getElementById('phone-rig');
   const deckTabs = document.querySelectorAll('[data-deck-index]');

@@ -122,14 +122,16 @@
           </div>
         </div>
 
-        <!-- 4-Screen Interactive 3D Phone Deck -->
+        <!-- Interactive 3D Phone Deck -->
         <div class="stage-3d-wrap">
           <div class="stage-toolbar">
             <div class="segmented-control" role="tablist" aria-label="真机界面预览">
-              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-deck-index="0">工作区</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="1">控制中心</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="2">本地 Linux</button>
-              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="3">SSH 配置</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="true" data-deck-index="0">设置</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="1">本地 Linux</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="2">SSH 配置</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="3">Jev 加速</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="4">ClashBox</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-deck-index="5">关于</button>
             </div>
           </div>
 
@@ -138,23 +140,33 @@
             <div class="deck-rig" id="phone-rig">
               <figure class="phone-3d" data-deck-card="0" data-pos="0">
                 <div class="phone-glare" aria-hidden="true"></div>
-                <img src="images/workspace-selector.jpg" alt="Swai 智能体工作区" />
-                <figcaption>DSH 多工作区</figcaption>
+                <img src="images/settings.jpg" alt="Swai 设置页" />
+                <figcaption>调试与保活状态</figcaption>
               </figure>
               <figure class="phone-3d" data-deck-card="1" data-pos="1">
                 <div class="phone-glare" aria-hidden="true"></div>
-                <img src="images/side-drawer.jpg" alt="Swai 侧边控制中心" />
-                <figcaption>调试与保活状态</figcaption>
+                <img src="images/ssh-list.jpg" alt="Swai 本地 Linux / SSH 主机列表" />
+                <figcaption>多机 SSH 入口</figcaption>
               </figure>
               <figure class="phone-3d" data-deck-card="2" data-pos="2">
                 <div class="phone-glare" aria-hidden="true"></div>
-                <img src="images/remotessh0.jpg" alt="Swai 本地 Linux / 多机 SSH 状态" />
-                <figcaption>多机 SSH 入口</figcaption>
+                <img src="images/ssh-add.jpg" alt="Swai 新增 SSH 服务器" />
+                <figcaption>一键预填 HiSH</figcaption>
               </figure>
-              <figure class="phone-3d" data-deck-card="3" data-pos="-1">
+              <figure class="phone-3d" data-deck-card="3" data-pos="3">
                 <div class="phone-glare" aria-hidden="true"></div>
-                <img src="images/remotessh1.jpg" alt="Swai 多主机远程 SSH 管理配置" />
-                <figcaption>多机预填与测试</figcaption>
+                <img src="images/jev-system-one.jpg" alt="Swai Jev System One 加速" />
+                <figcaption>System One 加速</figcaption>
+              </figure>
+              <figure class="phone-3d" data-deck-card="4" data-pos="4">
+                <div class="phone-glare" aria-hidden="true"></div>
+                <img src="images/clashbox.jpg" alt="ClashBox HTTPS 解码与模块" />
+                <figcaption>解码与 MCP 服务</figcaption>
+              </figure>
+              <figure class="phone-3d" data-deck-card="5" data-pos="-1">
+                <div class="phone-glare" aria-hidden="true"></div>
+                <img src="images/about.jpg" alt="Swai 关于页" />
+                <figcaption>版本与开源入口</figcaption>
               </figure>
             </div>
             <button class="deck-nav deck-nav--next" id="deck-next" type="button" aria-label="下一张">›</button>
@@ -305,6 +317,8 @@
             <p>内置 Python 3.13 / V8，支持 HiSH 与多台远程 SSH 主机并发卸载。</p>
           </article>
         </div>
+
+        <p class="bento-note reveal">🧩 支持接入自定义 MCP 服务器，例如 ClashBox 的 AI MCP 服务，在对话中查询 HTTPS 解码抓包、编写与校验模块脚本。</p>
       </div>
     </section>
 

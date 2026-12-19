@@ -657,7 +657,7 @@ html[data-particles='off'] .hero-canvas {
   background: rgba(var(--accent-rgb), 0.12);
 }
 
-/* ==================== 4-Screen 3D Phone Deck ==================== */
+/* ==================== 3D Phone Deck ==================== */
 .stage-3d-wrap {
   margin-top: 40px;
 }
@@ -811,6 +811,15 @@ html[data-particles='off'] .hero-canvas {
   opacity: 0.24;
   filter: brightness(0.6);
   transform: translate3d(0, 26px, -160px) scale(0.72);
+}
+
+.phone-3d[data-pos='3'],
+.phone-3d[data-pos='4'],
+.phone-3d[data-pos='5'] {
+  z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, 26px, -220px) scale(0.66);
 }
 
 .phone-3d[data-pos='1']:hover,
@@ -1119,6 +1128,14 @@ html[data-spotlight='off'] .spotlight-card::after {
 
 .bento-tile--wide {
   grid-column: span 2;
+}
+
+.bento-note {
+  margin: 18px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.7;
+  color: var(--muted);
+  text-align: center;
 }
 
 .bento-visual {

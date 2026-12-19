@@ -33,6 +33,7 @@
 | 📅 **鸿蒙原生 Kit 直连** | 通过 `hmos_service` 网关直连 **Calendar Kit**（日程查询与创建）及 **PublicFileTool**（系统 Download / Documents 与图库读写） |
 | 🌐 **画中画浏览器 & 思考胶囊** | 内置右侧抽屉 ArkWeb 浏览器（Cookie 持久化 + 迷你画中画）与思考胶囊（画中画 / 实况窗模式），配合长时任务后台防冻结 |
 | 💻 **离线沙箱、终端与原生多机 SSH** | 内置 **CPython 3.13 + HarmonyOS JSVM (V8)** 离线代码沙箱、**xterm.js WebGL** 全屏 Shell 终端，以及 **原生 SSH-2.0 多主机客户端**（支持同时管理 HiSH 本地 Linux 与多台远程服务器，按别名/主机路由并发执行） |
+| 🧩 **自定义 MCP 与 ClashBox 协同** | 支持接入自定义 MCP 服务器；可连接 ClashBox 的 AI MCP 服务（Streamable HTTP），在对话中查询 HTTPS 解码抓包、编写与校验模块脚本 |
 | 🔒 **端侧隐私优先** | 运行环境、工作区文件与本地凭证均保留在设备端，代码开源可审计 |
 
 ---
@@ -43,22 +44,32 @@
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/workspace-selector.jpg" alt="DSH 智能体首页与工作区选择" width="260" /><br />
-      <sub><b>DSH 主界面与多工作区</b><br />流式对话、工作区切换与配置文件直编</sub>
+      <img src="docs/images/settings.jpg" alt="设置页：工作区、调试与保活" width="260" /><br />
+      <sub><b>设置与运行状态</b><br />Shell 终端、内置浏览器与开发者调试 / 后台保活</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/side-drawer.jpg" alt="侧边控制中心与调试状态" width="260" /><br />
-      <sub><b>侧边控制中心</b><br />切换智能体 / Shell / 浏览器，查看调试与保活状态</sub>
+      <img src="docs/images/ssh-list.jpg" alt="本地 Linux / SSH 主机列表" width="260" /><br />
+      <sub><b>本地 Linux / SSH</b><br />多台主机启用状态、测试连接与默认切换</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/remotessh0.jpg" alt="本地 Linux 与多台远程 SSH 状态入口" width="260" /><br />
-      <sub><b>本地 Linux / SSH 状态入口</b><br />设置页直显已启用主机数量与默认 SSH 目标</sub>
+      <img src="docs/images/ssh-add.jpg" alt="新增 SSH 服务器与一键预填 HiSH" width="260" /><br />
+      <sub><b>新增 SSH 服务器</b><br />一键预填 HiSH 本地 Linux，密码或 PEM 私钥</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/remotessh1.jpg" alt="多主机 SSH 配置与连通性测试" width="260" /><br />
-      <sub><b>多主机 SSH 管理与配置</b><br />支持增删多台主机、一键预填 HiSH 与连通性测试</sub>
+      <img src="docs/images/jev-system-one.jpg" alt="Jev System One 加速插件" width="260" /><br />
+      <sub><b>Jev System One 加速</b><br />快速决策与微循环引擎，低置信度自动交回主模型</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/clashbox.jpg" alt="ClashBox HTTPS 解码与模块" width="260" /><br />
+      <sub><b>ClashBox 解码与模块</b><br />HTTPS 解码、模块脚本与 AI MCP 服务</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/about.jpg" alt="关于 Swai" width="260" /><br />
+      <sub><b>关于 Swai</b><br />版本更新、更新记录与开源仓库入口</sub>
     </td>
   </tr>
 </table>
