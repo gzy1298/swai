@@ -1,5 +1,5 @@
 /*
- * SideDrawer: HarmonyOS NEXT Native Navigation Drawer (ClashBox Inspired).
+ * SettingsPage: HarmonyOS NEXT Full-Screen Settings Page.
  * Uses grey-surface + white-card grouping, native SymbolGlyph icons,
  * system semantic colors, and native bindMenu/Toggle controls.
  *
@@ -12,8 +12,8 @@ import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import {
   AgentConfigStore,
-  APP_STORAGE_SSH_ENABLED_COUNT,
-  APP_STORAGE_SSH_SUMMARY_TEXT
+  APP_STORAGE_REMOTE_ENABLED_COUNT,
+  APP_STORAGE_REMOTE_SUMMARY_TEXT
 } from '../agent/AgentConfigStore';
 import { BackgroundKeepAliveManager, KeepAliveMode } from '../service/BackgroundKeepAliveManager';
 import {
@@ -28,44 +28,8 @@ import {
 } from '../common/HdcDebugState';
 
 @Component
-struct SideDrawerNavRow {
-  @Prop symbolIcon: Resource = $r('sys.symbol.house_fill');
-  @Prop label: string = '';
-  @Prop isSelected: boolean = false;
-  onClickItem?: () => void = undefined;
-
-  build() {
-    Row({ space: 12 }) {
-      SymbolGlyph(this.symbolIcon)
-        .fontSize(20)
-        .fontColor([this.isSelected ? $r('sys.color.icon_emphasize') : $r('sys.color.icon_secondary')])
-        .renderingStrategy(SymbolRenderingStrategy.MULTIPLE_OPACITY)
-
-      Text(this.label)
-        .fontSize(15)
-        .fontWeight(this.isSelected ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.isSelected ? $r('sys.color.icon_emphasize') : $r('sys.color.font_primary'))
-        .layoutWeight(1)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-    }
-    .width('100%')
-    .height(48)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(14)
-    .backgroundColor(this.isSelected ? 'rgba(10, 89, 247, 0.08)' : Color.Transparent)
-    .clickEffect({ level: ClickEffectLevel.LIGHT })
-    .onClick(() => {
-      if (this.onClickItem) {
-        this.onClickItem();
-      }
-    })
-  }
-}
-
-@Component
-export struct SideDrawer {
-  @Prop @Watch('onDrawerOpenChange') isOpen: boolean = false;
+export struct SettingsPage {
+  @Prop @Watch('onSettingsOpenChange') isOpen: boolean = false;
   @Prop shellConnected: boolean = false;
   @Prop dshReady: boolean = false;
   @Prop debugPhase: HdcDebugPhase = 'checking';
@@ -74,8 +38,8 @@ export struct SideDrawer {
   @State private activePage: string = 'dsh';
   @State private showKeepAliveMenu: boolean = false;
   @State private showCapsuleStyleMenu: boolean = false;
-  @StorageProp(APP_STORAGE_SSH_ENABLED_COUNT) remoteSshEnabledCount: number = 0;
-  @StorageProp(APP_STORAGE_SSH_SUMMARY_TEXT) remoteSshSummaryText: string = '未配置 · 可添加 HiSH 或远程服务器';
+  @StorageProp(APP_STORAGE_REMOTE_ENABLED_COUNT) remoteEnabledCount: number = 0;
+  @StorageProp(APP_STORAGE_REMOTE_SUMMARY_TEXT) remoteSummaryText: string = '未配置 · 可添加 SSH 主机或 Android ADB';
   @StorageProp('bgKeepAliveMode') bgKeepAliveMode: KeepAliveMode = 'location';
   @StorageProp('bgKeepAliveActive') bgKeepAliveActive: boolean = false;
   @StorageProp('bgKeepAliveStatusText') bgKeepAliveStatusText: string = '准备启动';
@@ -142,7 +106,7 @@ export struct SideDrawer {
     }
   }
 
-  private syncRemoteSshState(): void {
+  private syncRemoteDeviceState(): void {
     const store = AgentConfigStore.getInstance();
     if (!store.isLoaded()) {
       try {
@@ -158,21 +122,22 @@ export struct SideDrawer {
 
   aboutToAppear() {
     this.activePage = this.currentActivePage;
-    this.syncRemoteSshState();
+    this.syncRemoteDeviceState();
   }
 
   onCurrentActivePageChange() {
-    hilog.info(0x3F00, 'SideDrawer', 'currentActivePage changed to: %{public}s', this.currentActivePage);
+    hilog.info(0x3F00, 'SettingsPage', 'currentActivePage changed to: %{public}s', this.currentActivePage);
     this.activePage = this.currentActivePage;
   }
 
-  onDrawerOpenChange() {
+  onSettingsOpenChange() {
     if (this.isOpen) {
-      hilog.info(0x3F00, 'SideDrawer', 'drawer opened, syncing activePage=%{public}s from currentActivePage=%{public}s', this.activePage, this.currentActivePage);
+      hilog.info(0x3F00, 'SettingsPage', 'settings opened, syncing activePage=%{public}s from currentActivePage=%{public}s', this.activePage, this.currentActivePage);
       this.activePage = this.currentActivePage;
-      this.syncRemoteSshState();
+      this.syncRemoteDeviceState();
     } else {
       this.showKeepAliveMenu = false;
+      this.showCapsuleStyleMenu = false;
     }
   }
 
@@ -745,7 +710,7 @@ export struct SideDrawer {
                 .strokeWidth(0.5)
                 .margin({ left: 48, right: 16 })
 
-              // Row 4: Local Linux / Remote SSH (HiSH)
+              // Row 4: Remote Devices (SSH & Android ADB)
               Row({ space: 12 }) {
                 SymbolGlyph($r('sys.symbol.doc_plaintext'))
                   .fontSize(20)
@@ -753,13 +718,13 @@ export struct SideDrawer {
                   .renderingStrategy(SymbolRenderingStrategy.MULTIPLE_OPACITY)
 
                 Column({ space: 2 }) {
-                  Text('本地 Linux / SSH')
+                  Text('远程设备 · SSH / ADB')
                     .fontSize(15)
                     .fontWeight(FontWeight.Medium)
                     .fontColor($r('sys.color.font_primary'))
                     .maxLines(1)
 
-                  Text(this.remoteSshSummaryText)
+                  Text(this.remoteSummaryText)
                     .fontSize(12)
                     .fontColor($r('sys.color.font_secondary'))
                     .maxLines(1)
@@ -770,10 +735,10 @@ export struct SideDrawer {
 
                 Row({ space: 5 }) {
                   Circle({ width: 6, height: 6 })
-                    .fill(this.remoteSshEnabledCount > 0 ? $r('sys.color.confirm') : $r('sys.color.icon_tertiary'))
-                  Text(this.remoteSshEnabledCount > 0 ? `${this.remoteSshEnabledCount} 台已启用` : '未启用')
+                    .fill(this.remoteEnabledCount > 0 ? $r('sys.color.confirm') : $r('sys.color.icon_tertiary'))
+                  Text(this.remoteEnabledCount > 0 ? `${this.remoteEnabledCount} 台已启用` : '未启用')
                     .fontSize(12)
-                    .fontColor(this.remoteSshEnabledCount > 0 ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'))
+                    .fontColor(this.remoteEnabledCount > 0 ? $r('sys.color.font_secondary') : $r('sys.color.font_tertiary'))
                   SymbolGlyph($r('sys.symbol.chevron_right'))
                     .fontSize(18)
                     .fontColor([$r('sys.color.icon_tertiary')])
@@ -786,7 +751,7 @@ export struct SideDrawer {
               .alignItems(VerticalAlign.Center)
               .clickEffect({ level: ClickEffectLevel.LIGHT })
               .onClick(() => {
-                this.syncRemoteSshState();
+                this.syncRemoteDeviceState();
                 if (this.onOpenRemoteSsh) {
                   this.onOpenRemoteSsh();
                 }

@@ -131,6 +131,8 @@ add_library(swshell SHARED
     dsh_host.cpp
     ssh_protocol.cpp
     ssh_client.cpp
+    adb_protocol.cpp
+    adb_client.cpp
     crypto/hdc_crypto.cpp
     compat/hdc_stubs.cpp
     ${HDC_SOURCES}

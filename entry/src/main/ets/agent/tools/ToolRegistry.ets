@@ -1,7 +1,8 @@
 /*
  * Privileged Native Tool Registry for DeepSeek Harness (DSH) Bridge.
  * Dispatches HarmonyOS-native tools (bash, ui, run_code/offline_code, remote_bash,
- * calendar, files, torch, device, location, notify) invoked from DshToolBridge via executeRaw().
+ * remote_adb, calendar, files, torch, device, location, notify) invoked from
+ * DshToolBridge via executeRaw().
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -10,6 +11,7 @@ import { BashTool } from './BashTool';
 import { UiTool } from './UiTool';
 import { RunCodeTool } from './RunCodeTool';
 import { RemoteBashTool } from './RemoteBashTool';
+import { RemoteAdbTool } from './RemoteAdbTool';
 import { CalendarTool } from './CalendarTool';
 import { PublicFileTool } from './PublicFileTool';
 import { TorchTool } from './TorchTool';
@@ -24,6 +26,7 @@ export class ToolRegistry {
       UiTool.getDefinition(),
       RunCodeTool.getDefinition(),
       RemoteBashTool.getDefinition(),
+      RemoteAdbTool.getDefinition(),
       CalendarTool.getDefinition(),
       PublicFileTool.getDefinition(),
       TorchTool.getDefinition(),
@@ -44,6 +47,8 @@ export class ToolRegistry {
         return await RunCodeTool.execute(id, args);
       case 'remote_bash':
         return await RemoteBashTool.execute(id, args);
+      case 'remote_adb':
+        return await RemoteAdbTool.execute(id, args);
       case 'calendar':
         return await CalendarTool.execute(id, args);
       case 'files':

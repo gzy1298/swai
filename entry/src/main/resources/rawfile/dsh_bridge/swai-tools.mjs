@@ -475,6 +475,113 @@ const WECHAT_THEMES = [
   'neo-brutalism'
 ];
 
+function validateRemoteAdbArgs(action, a) {
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const nonEmpty = (v) => typeof v === 'string' && v.trim().length > 0;
+  switch (action) {
+    case 'exec':
+      return nonEmpty(a.command) ? '' : 'Parameter `command` is required when action="exec".';
+    case 'tap':
+      return (isNum(a.x) && isNum(a.y)) ? '' : 'Parameters `x` and `y` are required numbers when action="tap".';
+    case 'swipe': {
+      const hasCoords = isNum(a.x1) && isNum(a.y1) && isNum(a.x2) && isNum(a.y2);
+      const hasDir = nonEmpty(a.direction);
+      return (hasCoords || hasDir)
+        ? ''
+        : 'Provide either `direction` ("up"|"down"|"left"|"right") or all four of `x1`, `y1`, `x2`, `y2` for action="swipe".';
+    }
+    case 'input_text':
+      return typeof a.content === 'string' ? '' : 'Parameter `content` is required when action="input_text".';
+    case 'key':
+      return nonEmpty(a.key) ? '' : 'Parameter `key` is required when action="key".';
+    case 'launch_app':
+      return nonEmpty(a.package_name) ? '' : 'Parameter `package_name` is required when action="launch_app".';
+    case 'pull':
+      return nonEmpty(a.remote_path) ? '' : 'Parameter `remote_path` is required when action="pull".';
+    case 'push':
+      return (nonEmpty(a.local_path) && nonEmpty(a.remote_path))
+        ? ''
+        : 'Parameters `local_path` and `remote_path` are required when action="push".';
+    default:
+      return '';
+  }
+}
+
+function extractSavedPathFromOutput(outputText) {
+  const m = /^(?:XML|Path):\s*(.+)$/m.exec(String(outputText || ''));
+  return m && m[1] ? m[1].trim() : '';
+}
+
+async function attachCapturedImage(ctx, exec, targetPath, baseText, fallbackHint) {
+  let data;
+  try {
+    data = await fsp.readFile(targetPath);
+  } catch (readErr) {
+    return {
+      text: `${baseText} (Failed to read file from sandbox: ${readErr?.message || String(readErr)})`,
+      path: targetPath
+    };
+  }
+
+  const mediaType = detectImageMediaType(targetPath, data);
+  const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : undefined;
+  const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined;
+  const routed = exec?.agent?.session?.requestHeader?.()?.config;
+  const provider = routed?.provider ?? exec?.agent?.options?.provider;
+  const model = routed?.model ?? exec?.agent?.options?.model;
+
+  let supportsImages = false;
+  if (attachments && llm && provider && model && typeof llm.resolveModelInfo === 'function') {
+    try {
+      const active = await llm.resolveModelInfo(provider, model, exec?.signal);
+      supportsImages = Array.isArray(active?.inputModalities) && active.inputModalities.includes('image');
+    } catch (_) {
+      supportsImages = false;
+    }
+  }
+
+  if (supportsImages && attachments && typeof attachments.saveImage === 'function') {
+    try {
+      const ref = await attachments.saveImage({
+        data,
+        mediaType,
+        name: path.basename(targetPath)
+      });
+      const imageValue = {
+        attachmentId: ref.attachmentId,
+        mediaType: ref.mediaType,
+        bytes: Math.trunc(ref.bytes),
+        width: Math.trunc(ref.width),
+        height: Math.trunc(ref.height),
+        ...(ref.name !== undefined ? { name: ref.name } : {}),
+        ...(ref.originalDimensions !== undefined
+          ? {
+              originalDimensions: {
+                width: Math.trunc(ref.originalDimensions.width),
+                height: Math.trunc(ref.originalDimensions.height)
+              }
+            }
+          : {})
+      };
+      return {
+        text: `${baseText} (${imageValue.width}x${imageValue.height}, ${Math.round(imageValue.bytes / 1024)} KB ${imageValue.mediaType}).`,
+        path: targetPath,
+        image: imageValue
+      };
+    } catch (attachErr) {
+      return {
+        text: `${baseText} (${data.length} bytes), but failed to attach image (${attachErr?.message || String(attachErr)}). ${fallbackHint}`,
+        path: targetPath
+      };
+    }
+  }
+
+  return {
+    text: `${baseText} (${data.length} bytes, ${mediaType}). Current model does not support direct image input or attachment service is unavailable; ${fallbackHint}`,
+    path: targetPath
+  };
+}
+
 export function apply(ctx) {
   // Wire DSH Settings "打开配置文件" to Swai's native in-app file viewer/editor on HarmonyOS
   if (typeof ctx.inject === 'function') {
@@ -503,7 +610,7 @@ export function apply(ctx) {
         '- For HarmonyOS UI automation (works generically on ANY installed app without app-specific hardcoding): when Jev System One is enabled and the task is exploratory or needs rapid multi-step clicking/inputting on native apps, prefer `ui_fast_act(goal, bundle_name?, inputs?)` — a zero-CPython-startup direct System One micro-loop that outputs target node indices directly, supports safe 2-step macro-actions, and enforces deterministic high-risk word Floor + Fail-Closed confirmation. For single steps use `ui` (`list_apps`, `launch_app`, `find_and_click` with cached `@ref`/`id`/`text`, `input_text`, `wait_for_ui`, `run_sequence`). Whenever a task involves complex deterministic loops, list extraction, or custom branching, dynamically write and run a short Python script via `offline_code` using `import swai_ui as ui` (`ui.launch`, `ui.wait_click`, `ui.type_text`, `ui.wait_until`, `ui.dismiss_if_present`, `ui.assert_state`, `ui.confirm_required`, `ui.act(subgoal)`, `ui.judge(questions)`, `ui.locate_box()`, wrapped in `ui.run_skill`). Only call `ui(action="ocr")` or `capture_screen` when `TreeQuality` is `sparse`/`empty`, locating unlabeled icons, or recovering from a Fail-Fast diagnostic. After completing a repeatable multi-step UI task, use `ui_skill_save` (`inspect_trace` -> `save`) to save a reusable 5-section skill.',
         '- For native HarmonyOS system capabilities (Calendar, System File Manager / Gallery, Flashlight/Torch, Device Status/Clipboard/Vibration/Screen, Location/Geocoding, Local System Notifications), use the unified `hmos_service` gateway tool instead of simulating taps in those system apps. Load the matching DSH skill (`hmos-calendar`, `hmos-files`, `hmos-notify`, `hmos-device`, `hmos-location`, `hmos-torch`) OR call `hmos_service({ service, action: "help" })` to inspect exact parameter schemas before calling unfamiliar actions.',
         '- For inspecting the current device screen visually (e.g. unlabeled icons, Canvas/WebView/ad screens, or final visual verification), call `capture_screen`. Vision-capable models receive the clean full screenshot inline; text-only models receive the saved file path and can follow up with `ui(action="ocr")` or `ui(action="dump_tree")`.',
-        '- You have direct access to `glob` and `grep` (in-process native filesystem search), `read`/`write`/`edit` for workspace files, `bash` for HarmonyOS system commands (runs with `uid=2000` and automatically bridges `/data/storage/` sandbox paths via debug mount), `offline_code` for Python 3.13 / JS V8 execution (supports `code` or workspace `path`, `import hdc`, `import pip`, and `PIL`), and `remote_bash` for multi-host remote server execution via SSH (call `remote_bash({ action: "list" })` to inspect configured SSH servers, `action: "test"` to check connectivity, or pass `server` by id/name/host:port to run commands on a specific host in parallel).'
+        '- You have direct access to `glob` and `grep` (in-process native filesystem search), `read`/`write`/`edit` for workspace files, `bash` for HarmonyOS system commands (runs with `uid=2000` and automatically bridges `/data/storage/` sandbox paths via debug mount), `offline_code` for Python 3.13 / JS V8 execution (supports `code` or workspace `path`, `import hdc`, `import pip`, and `PIL`), `remote_bash` for multi-host remote Linux/macOS execution via SSH (call `remote_bash({ action: "list" })` / `action: "test"` / `server`), and `remote_adb` for controlling LAN Android phones running `adb tcpip 5555` (`action`: `list`, `test`, `exec`, `screenshot`, `ui_tree`, `tap`, `swipe`, `input_text`, `key`, `launch_app`, `pull`, `push`; never confuse remote Android tasks with local HarmonyOS `ui`/`capture_screen`).'
       ].join('\n')
     });
   }
@@ -1066,6 +1173,201 @@ export function apply(ctx) {
     }
   }));
 
+  // 3b. Remote Android ADB TCP/IP Control Tool (`remote_adb`)
+  ctx.tools.register(defineTool({
+    name: 'remote_adb',
+    description:
+      'Control remote Android devices over classic ADB TCP/IP (`adb tcpip 5555`). ' +
+      'Supports multi-device management (`list`/`test`), shell `exec`, `screenshot` (attaches PNG inline for vision models), ' +
+      '`ui_tree` (compact node list with center coordinates + raw XML path), `tap`, `swipe`, `input_text`, `key`, `launch_app`, and `pull`/`push` file transfer.',
+    parameters: {
+      action: {
+        type: 'string',
+        enum: [
+          'list',
+          'test',
+          'exec',
+          'screenshot',
+          'ui_tree',
+          'tap',
+          'swipe',
+          'input_text',
+          'key',
+          'launch_app',
+          'pull',
+          'push'
+        ],
+        required: true,
+        description: 'Operation mode on the target Android device.'
+      },
+      device: {
+        type: 'string',
+        description: 'Optional target Android device selector (id, name, host:port, or host). Omit to use the default enabled device (or probe all enabled devices when action="test").'
+      },
+      command: {
+        type: 'string',
+        description: 'Remote adb shell command to execute (required when action="exec").'
+      },
+      output_path: {
+        type: 'string',
+        description: 'Optional local workspace destination path for action="screenshot" or raw XML dump of action="ui_tree".'
+      },
+      clickable_only: {
+        type: 'boolean',
+        description: 'For action="ui_tree": keep only clickable/editable nodes (default: false).'
+      },
+      include_all: {
+        type: 'boolean',
+        description: 'For action="ui_tree": include unlabeled container nodes (default: false).'
+      },
+      limit: {
+        type: 'number',
+        description: 'For action="ui_tree": max parsed nodes in text output (20-300, default: 100).'
+      },
+      x: { type: 'number', description: 'Screen X pixel coordinate (required for action="tap").' },
+      y: { type: 'number', description: 'Screen Y pixel coordinate (required for action="tap").' },
+      click_mode: {
+        type: 'string',
+        enum: ['click', 'double', 'long'],
+        description: 'Tap variant for action="tap" (default: "click").'
+      },
+      direction: {
+        type: 'string',
+        enum: ['up', 'down', 'left', 'right'],
+        description: 'For action="swipe" when x1/y1/x2/y2 are omitted.'
+      },
+      x1: { type: 'number', description: 'Swipe start X pixel coordinate.' },
+      y1: { type: 'number', description: 'Swipe start Y pixel coordinate.' },
+      x2: { type: 'number', description: 'Swipe end X pixel coordinate.' },
+      y2: { type: 'number', description: 'Swipe end Y pixel coordinate.' },
+      duration_ms: {
+        type: 'number',
+        description: 'Duration in ms for swipe or long-press tap (100-5000).'
+      },
+      content: {
+        type: 'string',
+        description: 'Text content to type for action="input_text".'
+      },
+      clear_first: {
+        type: 'boolean',
+        description: 'For action="input_text": best-effort delete existing input text before typing (default: false).'
+      },
+      auto_send: {
+        type: 'boolean',
+        description: 'For action="input_text": send KEYCODE_ENTER after typing (default: false).'
+      },
+      key: {
+        type: 'string',
+        description: 'For action="key": alias (back/home/recents/enter/delete/power/wakeup/volume_up/volume_down/tab/menu) or numeric Android KEYCODE.'
+      },
+      package_name: {
+        type: 'string',
+        description: 'Android package name for action="launch_app" (e.g. "com.android.settings").'
+      },
+      activity_name: {
+        type: 'string',
+        description: 'Optional Activity name for action="launch_app".'
+      },
+      remote_path: {
+        type: 'string',
+        description: 'Absolute path on Android device (required for action="pull" and action="push").'
+      },
+      local_path: {
+        type: 'string',
+        description: 'Path inside Swai workspace (required for action="push"; optional for action="pull").'
+      },
+      timeout_seconds: {
+        type: 'number',
+        description: 'Timeout in seconds (3-300, default: 30; 60 for pull/push).'
+      }
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string', required: true },
+          path: { type: 'string' },
+          image: CAPTURE_IMAGE_VALUE_SCHEMA
+        }
+      },
+      render: (_args, value) => {
+        if (value?.image) {
+          return [
+            { type: 'text', text: value.text || `Captured Android screen to ${value.path || 'file'}.` },
+            { type: 'image', attachment: value.image }
+          ];
+        }
+        return [{ type: 'text', text: value?.text || '' }];
+      },
+      presentationMeta: (_args, value) => (value?.path ? { path: value.path } : null)
+    },
+    async execute(args, exec) {
+      if (exec?.signal?.aborted) {
+        return { text: 'Error: ADB operation aborted.' };
+      }
+      const a = args && typeof args === 'object' ? args : {};
+      const action = typeof a.action === 'string' ? a.action.trim().toLowerCase() : '';
+      if (!action) {
+        return { text: 'Error: Parameter `action` is required for remote_adb.' };
+      }
+
+      const missingErr = validateRemoteAdbArgs(action, a);
+      if (missingErr) {
+        return { text: `Error: ${missingErr}` };
+      }
+
+      const callArgs = { ...a, action };
+      let expectedPath = '';
+      if (action === 'screenshot') {
+        const tempDir = resolveWritableTempDir();
+        const rawOut = typeof a.output_path === 'string' ? a.output_path.trim() : '';
+        expectedPath = rawOut.length > 0
+          ? (path.isAbsolute(rawOut) ? rawOut : path.resolve(process.cwd(), rawOut))
+          : path.join(tempDir, `adb_screen_${Date.now()}_${randomUUID().slice(0, 8)}.png`);
+        callArgs.output_path = expectedPath;
+        await fsp.mkdir(path.dirname(expectedPath), { recursive: true });
+      } else if (action === 'ui_tree' && typeof a.output_path === 'string' && a.output_path.trim().length > 0) {
+        expectedPath = path.isAbsolute(a.output_path.trim())
+          ? a.output_path.trim()
+          : path.resolve(process.cwd(), a.output_path.trim());
+        callArgs.output_path = expectedPath;
+        await fsp.mkdir(path.dirname(expectedPath), { recursive: true });
+      } else if (action === 'pull' && typeof a.local_path === 'string' && a.local_path.trim().length > 0) {
+        expectedPath = path.isAbsolute(a.local_path.trim())
+          ? a.local_path.trim()
+          : path.resolve(process.cwd(), a.local_path.trim());
+        callArgs.local_path = expectedPath;
+        await fsp.mkdir(path.dirname(expectedPath), { recursive: true });
+      }
+
+      const defaultTimeout = (action === 'pull' || action === 'push')
+        ? 60
+        : (action === 'list' ? 10 : 30);
+      const timeoutSeconds = typeof a.timeout_seconds === 'number' && Number.isFinite(a.timeout_seconds)
+        ? Math.min(Math.max(Math.round(a.timeout_seconds), 3), 300)
+        : defaultTimeout;
+
+      const res = await dispatchSwaiTool('remote_adb', callArgs, (timeoutSeconds + 5) * 1000, { signal: exec?.signal });
+      if (!res.ok) {
+        return { text: `ADB Error (${action}, exit ${res.exitCode}): ${res.error || res.output || 'unknown error'}` };
+      }
+
+      if (action === 'screenshot' && expectedPath) {
+        return await attachCapturedImage(
+          ctx,
+          exec,
+          expectedPath,
+          res.output || `Captured Android screen to ${expectedPath}`,
+          'use remote_adb(action="ui_tree") to inspect UI elements.'
+        );
+      }
+
+      const savedPath = expectedPath || extractSavedPathFromOutput(res.output);
+      return savedPath ? { text: res.output || 'OK', path: savedPath } : { text: res.output || 'OK' };
+    }
+  }));
+
   // 4. Native Hardware Screen Capture Tool (`capture_screen`)
   ctx.tools.register(defineTool({
     name: 'capture_screen',
@@ -1124,73 +1426,13 @@ export function apply(ctx) {
         };
       }
 
-      let data;
-      try {
-        data = await fsp.readFile(targetPath);
-      } catch (readErr) {
-        return {
-          text: `Screen captured at ${targetPath}, but failed to read file from sandbox: ${readErr?.message || String(readErr)}`,
-          path: targetPath
-        };
-      }
-
-      const mediaType = detectImageMediaType(targetPath, data);
-      const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : undefined;
-      const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined;
-      const routed = exec?.agent?.session?.requestHeader?.()?.config;
-      const provider = routed?.provider ?? exec?.agent?.options?.provider;
-      const model = routed?.model ?? exec?.agent?.options?.model;
-
-      let supportsImages = false;
-      if (attachments && llm && provider && model && typeof llm.resolveModelInfo === 'function') {
-        try {
-          const active = await llm.resolveModelInfo(provider, model, exec?.signal);
-          supportsImages = Array.isArray(active?.inputModalities) && active.inputModalities.includes('image');
-        } catch (_) {
-          supportsImages = false;
-        }
-      }
-
-      if (supportsImages && attachments && typeof attachments.saveImage === 'function') {
-        try {
-          const ref = await attachments.saveImage({
-            data,
-            mediaType,
-            name: path.basename(targetPath)
-          });
-          const imageValue = {
-            attachmentId: ref.attachmentId,
-            mediaType: ref.mediaType,
-            bytes: Math.trunc(ref.bytes),
-            width: Math.trunc(ref.width),
-            height: Math.trunc(ref.height),
-            ...(ref.name !== undefined ? { name: ref.name } : {}),
-            ...(ref.originalDimensions !== undefined
-              ? {
-                  originalDimensions: {
-                    width: Math.trunc(ref.originalDimensions.width),
-                    height: Math.trunc(ref.originalDimensions.height)
-                  }
-                }
-              : {})
-          };
-          return {
-            text: `Captured screen to ${targetPath} (${imageValue.width}x${imageValue.height}, ${Math.round(imageValue.bytes / 1024)} KB ${imageValue.mediaType}).`,
-            path: targetPath,
-            image: imageValue
-          };
-        } catch (attachErr) {
-          return {
-            text: `Captured screen to ${targetPath} (${data.length} bytes), but failed to attach image (${attachErr?.message || String(attachErr)}). You can inspect UI via ui(action="ocr") or ui(action="dump_tree").`,
-            path: targetPath
-          };
-        }
-      }
-
-      return {
-        text: `Captured screen to ${targetPath} (${data.length} bytes, ${mediaType}). Current model does not support direct image input or attachment service is unavailable; use ui(action="ocr") or ui(action="dump_tree") to inspect screen content.`,
-        path: targetPath
-      };
+      return await attachCapturedImage(
+        ctx,
+        exec,
+        targetPath,
+        `Captured screen to ${targetPath}`,
+        'use ui(action="ocr") or ui(action="dump_tree") to inspect screen content.'
+      );
     }
   }));
 

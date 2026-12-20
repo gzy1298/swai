@@ -80,6 +80,57 @@ export interface SshExecNativeResult {
   hostFingerprint: string;
 }
 
+export interface AdbExecNativeRequest {
+  host: string;
+  port: number;
+  command: string;
+  mode: string;
+  outputFilePath?: string;
+  keyDir?: string;
+  timeoutSeconds: number;
+}
+
+export interface AdbExecNativeResult {
+  ok: boolean;
+  exitCode: number;
+  output: string;
+  error: string;
+  reason: string;
+  deviceBanner: string;
+  bytesTransferred: number;
+}
+
+export interface AdbSyncNativeRequest {
+  host: string;
+  port: number;
+  direction: 'pull' | 'push';
+  remotePath: string;
+  localPath: string;
+  mode?: number;
+  keyDir?: string;
+  timeoutSeconds: number;
+}
+
+export interface AdbSyncNativeResult {
+  ok: boolean;
+  bytesTransferred: number;
+  error: string;
+  reason: string;
+  deviceBanner: string;
+}
+
+export interface AdbAuthPublicKeyNativeResult {
+  ok: boolean;
+  payload: string;
+  error: string;
+}
+
+export interface AdbSignTokenNativeResult {
+  ok: boolean;
+  signature: Uint8Array;
+  error: string;
+}
+
 export interface DshHostStartOptions {
   runtimeRoot: string;
   workspaceRoot: string;
@@ -333,6 +384,43 @@ export async function runPythonNative(
  */
 export async function sshExecNative(req: SshExecNativeRequest): Promise<SshExecNativeResult> {
   const result = await swshell.sshExec(req) as SshExecNativeResult;
+  return result;
+}
+
+/**
+ * Executes a classic ADB TCP/IP command (`shell`, `exec-out`, or `test`) natively over TCP + OpenSSL RSA-2048.
+ */
+export async function adbExecNative(req: AdbExecNativeRequest): Promise<AdbExecNativeResult> {
+  const result = await swshell.adbExec(req) as AdbExecNativeResult;
+  return result;
+}
+
+/**
+ * Transfers a file (`pull` or `push`) over classic ADB TCP/IP `sync:` sub-protocol natively.
+ */
+export async function adbSyncNative(req: AdbSyncNativeRequest): Promise<AdbSyncNativeResult> {
+  const result = await swshell.adbSync(req) as AdbSyncNativeResult;
+  return result;
+}
+
+/**
+ * Loads or generates the persisted RSA-2048 ADB keypair and returns the Android auth public key payload
+ * ("<base64(524-byte RSAPublicKey)> swai@harmony") for USB OTG ADB handshake reuse.
+ */
+export async function adbGetAuthPublicKeyNative(keyDir: string = ''): Promise<AdbAuthPublicKeyNativeResult> {
+  const result = await swshell.adbGetAuthPublicKey(keyDir) as AdbAuthPublicKeyNativeResult;
+  return result;
+}
+
+/**
+ * Signs an ADB_AUTH_TOKEN challenge using the persisted RSA-2048 ADB private key so USB OTG and Wi-Fi
+ * ADB share the exact same authorized identity on target Android devices.
+ */
+export async function adbSignAuthTokenNative(
+  token: Uint8Array,
+  keyDir: string = ''
+): Promise<AdbSignTokenNativeResult> {
+  const result = await swshell.adbSignAuthToken(token, keyDir) as AdbSignTokenNativeResult;
   return result;
 }
 

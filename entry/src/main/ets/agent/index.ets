@@ -13,6 +13,7 @@ export * from './tools/UiLayoutParser';
 export * from './tools/UiTool';
 export * from './tools/RunCodeTool';
 export * from './tools/RemoteBashTool';
+export * from './tools/RemoteAdbTool';
 export * from './tools/ToolRegistry';
 export * from './tools/CalendarTool';
 export * from './tools/PublicFileTool';

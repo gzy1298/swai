@@ -33,7 +33,7 @@ import { ThinkingCapsuleManager } from '../window/ThinkingCapsuleManager';
 import { BrowserPipState, PipGlowStatus, PipMode } from '../browser/BrowserPipState';
 import { BrowserHomeView } from '../browser/BrowserHomeView';
 import { BrowserFloatingPip } from '../browser/BrowserFloatingPip';
-import { SideDrawer } from '../components/SideDrawer';
+import { SettingsPage } from '../components/SettingsPage';
 import { DeveloperDebugGuide } from '../components/DeveloperDebugGuide';
 import { RemoteSshPage, RemoteSshPageController } from '../components/RemoteSshPage';
 import { AboutPage } from '../components/AboutPage';
@@ -116,7 +116,7 @@ struct Index {
   private swaiWebBridge: SwaiWebBridge = new SwaiWebBridge(() => {
     this.markDshUiReady('js_mount');
   }, () => {
-    this.isDrawerOpen = true;
+    this.isSettingsOpen = true;
   }, () => {
     this.isFeedbackDialogOpen = true;
   });
@@ -159,7 +159,7 @@ struct Index {
   private consoleHScroller: Scroller = new Scroller();
   @State private terminalFullscreen: boolean = false;
   @State private activeMainTab: 'console' | 'dsh' | 'browser' = 'dsh';
-  @State private isDrawerOpen: boolean = false;
+  @State private isSettingsOpen: boolean = false;
   private returnToSettingsOnSubpageBack: boolean = false;
 
   // DSH Main Webview & Browser Overlay States
@@ -858,8 +858,8 @@ struct Index {
       this.isDebugGuideOpen = false;
       return true;
     }
-    if (this.isDrawerOpen) {
-      this.isDrawerOpen = false;
+    if (this.isSettingsOpen) {
+      this.isSettingsOpen = false;
       return true;
     }
     if (this.activeMainTab !== 'dsh') {
@@ -1760,7 +1760,7 @@ struct Index {
     this.returnToSettingsOnSubpageBack = false;
     this.switchMainTab('dsh');
     if (returnToSettings) {
-      this.isDrawerOpen = true;
+      this.isSettingsOpen = true;
     }
   }
 
@@ -1977,7 +1977,7 @@ struct Index {
                     .fontColor('#0284c7')
                     .onClick(() => {
                       this.runDeferredInit();
-                      this.isDrawerOpen = true;
+                      this.isSettingsOpen = true;
                     })
 
                   Button('重试', { type: ButtonType.Normal })
@@ -2105,30 +2105,30 @@ struct Index {
       // 2. Autonomous Draggable Floating Pip / DSH Right Browser Drawer
       BrowserFloatingPip()
 
-      // 3. Native HarmonyOS Bottom Control Center Sheet
-      SideDrawer({
-        isOpen: this.isDrawerOpen,
+      // 3. Full-Screen Settings Page
+      SettingsPage({
+        isOpen: this.isSettingsOpen,
         shellConnected: this.connected,
         dshReady: this.isDshReady,
         debugPhase: this.debugPhase,
         debugPort: this.debugPort,
         currentActivePage: this.activeMainTab,
         onClose: () => {
-          this.isDrawerOpen = false;
+          this.isSettingsOpen = false;
         },
         onSelectPage: (page: string) => {
           if (page === 'console' || page === 'browser') {
             this.returnToSettingsOnSubpageBack = true;
-            this.isDrawerOpen = false;
+            this.isSettingsOpen = false;
             this.switchMainTab(page as ('console' | 'browser'));
           } else if (page === 'dsh') {
             this.returnToSettingsOnSubpageBack = false;
-            this.isDrawerOpen = false;
+            this.isSettingsOpen = false;
             this.switchMainTab('dsh');
           }
         },
         onOpenUrl: (url: string) => {
-          this.isDrawerOpen = false;
+          this.isSettingsOpen = false;
           BrowserManager.getInstance().navigateToUrl(url);
           BrowserPipState.getInstance().setGlow(PipGlowStatus.NORMAL);
           BrowserPipState.getInstance().showExpanded();
@@ -2180,7 +2180,7 @@ struct Index {
         }
       })
 
-      // 6. Remote SSH Multi-Host Manager (Full-Screen Page)
+      // 6. Remote Devices Manager (SSH & Android ADB, Full-Screen Page)
       RemoteSshPage({
         isOpen: this.isRemoteSshOpen,
         controller: this.remoteSshController,

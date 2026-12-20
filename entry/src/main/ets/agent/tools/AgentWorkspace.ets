@@ -20,7 +20,7 @@ const DOMAIN: number = 0x0001;
 const TAG: string = 'AgentWorkspace';
 const DSH_RUNTIME_VERSION: string = '0.3.0-rc.4';
 const DSH_ARCHIVE_STAMP: string = '0.3.0-rc.4-slim1-bundle9-wb-asr-spin';
-const DSH_PATCH_STAMP: string = '0.3.0-rc.4-perf50-wb-asr-spin';
+const DSH_PATCH_STAMP: string = '0.3.0-rc.4-perf51-wb-asr-remote-adb';
 const BUILTIN_DSH_SKILLS: string[] = [
   'hmos-calendar',
   'hmos-files',

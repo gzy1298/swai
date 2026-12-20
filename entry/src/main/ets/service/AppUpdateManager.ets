@@ -5,7 +5,7 @@
  * Design principles (inspired by Mika's 3-tier update funnel):
  * - Silent deferred check with 24h cooldown (never blocks cold startup, never shows error toasts on auto-check).
  * - Persists cached release & dismissed/skipped versions in Preferences.
- * - Exposes reactive AppStorage state for SideDrawer badge, AboutPage, and UpdateSheet.
+ * - Exposes reactive AppStorage state for SettingsPage badge, AboutPage, and UpdateSheet.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -437,7 +437,7 @@ export class AppUpdateManager {
   }
 
   /**
-   * Controls the red dot on SideDrawer "关于 Swai".
+   * Controls the red dot on SettingsPage "关于 Swai".
    * Dismissed when the user taps "以后再说" or "忽略此版本" for the current latest version,
    * and lights up again automatically once a newer version is released.
    */

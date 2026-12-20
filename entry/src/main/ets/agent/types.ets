@@ -93,3 +93,34 @@ export interface RemoteServerResolution {
   error: string;
   ambiguousMatches?: RemoteServerConfig[];
 }
+
+export type RemoteDeviceKind = 'ssh' | 'adb';
+
+export interface AdbDeviceConfig {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  host: string;
+  port: number;
+  defaultTmpDir: string;
+  androidModel: string;
+}
+
+export interface RemoteAdbStoreState {
+  devices: AdbDeviceConfig[];
+  defaultDeviceId: string;
+}
+
+export interface AdbDeviceResolution {
+  device: AdbDeviceConfig | null;
+  error: string;
+  ambiguousMatches?: AdbDeviceConfig[];
+}
+
+export interface RemoteDeviceListItem {
+  kind: RemoteDeviceKind;
+  id: string;
+  ssh?: RemoteServerConfig;
+  adb?: AdbDeviceConfig;
+}

@@ -17,14 +17,17 @@
 #include "js_sandbox.h"
 #include "py_sandbox.h"
 #include "ssh_client.h"
+#include "adb_client.h"
 #include "dsh_host.h"
 #include "dsh_state.h"
 
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -80,6 +83,13 @@ napi_value MakeInt32(napi_env env, int32_t value)
 {
     napi_value result = nullptr;
     napi_create_int32(env, value, &result);
+    return result;
+}
+
+napi_value MakeInt64(napi_env env, int64_t value)
+{
+    napi_value result = nullptr;
+    napi_create_int64(env, value, &result);
     return result;
 }
 
@@ -960,6 +970,354 @@ napi_value SshExec(napi_env env, napi_callback_info info)
     return promise;
 }
 
+/* --- adbExec & adbSync (async native classic ADB TCP/IP client) -------- */
+
+struct AdbExecTask {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    swshell::AdbExecRequest req;
+    swshell::AdbExecResult res;
+};
+
+void AdbExecExecute(napi_env /*env*/, void *data)
+{
+    AdbExecTask *task = static_cast<AdbExecTask *>(data);
+    task->res = swshell::ExecuteAdbCommand(task->req);
+}
+
+void AdbExecComplete(napi_env env, napi_status /*status*/, void *data)
+{
+    AdbExecTask *task = static_cast<AdbExecTask *>(data);
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    napi_set_named_property(env, obj, "ok", MakeBool(env, task->res.ok));
+    napi_set_named_property(env, obj, "exitCode", MakeInt32(env, task->res.exitCode));
+    napi_set_named_property(env, obj, "output", MakeString(env, task->res.output));
+    napi_set_named_property(env, obj, "error", MakeString(env, task->res.error));
+    napi_set_named_property(env, obj, "reason", MakeString(env, task->res.reason));
+    napi_set_named_property(env, obj, "deviceBanner", MakeString(env, task->res.deviceBanner));
+    napi_set_named_property(env, obj, "bytesTransferred",
+                            MakeInt64(env, static_cast<int64_t>(task->res.bytesTransferred)));
+    napi_resolve_deferred(env, task->deferred, obj);
+    napi_delete_async_work(env, task->work);
+    delete task;
+}
+
+napi_value AdbExec(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    napi_valuetype argType = napi_undefined;
+    if (argc < 1 || argv[0] == nullptr ||
+        napi_typeof(env, argv[0], &argType) != napi_ok || argType != napi_object) {
+        napi_deferred deferred = nullptr;
+        napi_value promise = nullptr;
+        napi_create_promise(env, &deferred, &promise);
+        napi_value errObj = nullptr;
+        napi_create_object(env, &errObj);
+        napi_set_named_property(env, errObj, "ok", MakeBool(env, false));
+        napi_set_named_property(env, errObj, "exitCode", MakeInt32(env, -1));
+        napi_set_named_property(env, errObj, "output", MakeString(env, ""));
+        napi_set_named_property(env, errObj, "error", MakeString(env, "missing adbExec options object"));
+        napi_set_named_property(env, errObj, "reason", MakeString(env, "error"));
+        napi_set_named_property(env, errObj, "deviceBanner", MakeString(env, ""));
+        napi_set_named_property(env, errObj, "bytesTransferred", MakeInt64(env, 0));
+        napi_resolve_deferred(env, deferred, errObj);
+        return promise;
+    }
+
+    AdbExecTask *task = new AdbExecTask();
+    task->req.host = ReadNamedStringProp(env, argv[0], "host");
+    task->req.port = ReadNamedIntProp(env, argv[0], "port", 5555);
+    task->req.command = ReadNamedStringProp(env, argv[0], "command");
+    std::string mode = ReadNamedStringProp(env, argv[0], "mode");
+    task->req.mode = mode.empty() ? "shell" : mode;
+    task->req.outputFilePath = ReadNamedStringProp(env, argv[0], "outputFilePath");
+    std::string keyDir = ReadNamedStringProp(env, argv[0], "keyDir");
+    task->req.keyDir = keyDir.empty() ? gKeyDir : keyDir;
+    task->req.timeoutSeconds = ReadNamedIntProp(env, argv[0], "timeoutSeconds", 30);
+
+    napi_value promise = nullptr;
+    napi_create_promise(env, &task->deferred, &promise);
+    napi_create_async_work(env, nullptr, MakeString(env, "swshellAdbExec"), AdbExecExecute, AdbExecComplete,
+                            task, &task->work);
+    napi_queue_async_work(env, task->work);
+    return promise;
+}
+
+struct AdbSyncTask {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    swshell::AdbSyncRequest req;
+    swshell::AdbSyncResult res;
+};
+
+void AdbSyncExecute(napi_env /*env*/, void *data)
+{
+    AdbSyncTask *task = static_cast<AdbSyncTask *>(data);
+    task->res = swshell::ExecuteAdbSync(task->req);
+}
+
+void AdbSyncComplete(napi_env env, napi_status /*status*/, void *data)
+{
+    AdbSyncTask *task = static_cast<AdbSyncTask *>(data);
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    napi_set_named_property(env, obj, "ok", MakeBool(env, task->res.ok));
+    napi_set_named_property(env, obj, "bytesTransferred",
+                            MakeInt64(env, static_cast<int64_t>(task->res.bytesTransferred)));
+    napi_set_named_property(env, obj, "error", MakeString(env, task->res.error));
+    napi_set_named_property(env, obj, "reason", MakeString(env, task->res.reason));
+    napi_set_named_property(env, obj, "deviceBanner", MakeString(env, task->res.deviceBanner));
+    napi_resolve_deferred(env, task->deferred, obj);
+    napi_delete_async_work(env, task->work);
+    delete task;
+}
+
+napi_value AdbSync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    napi_valuetype argType = napi_undefined;
+    if (argc < 1 || argv[0] == nullptr ||
+        napi_typeof(env, argv[0], &argType) != napi_ok || argType != napi_object) {
+        napi_deferred deferred = nullptr;
+        napi_value promise = nullptr;
+        napi_create_promise(env, &deferred, &promise);
+        napi_value errObj = nullptr;
+        napi_create_object(env, &errObj);
+        napi_set_named_property(env, errObj, "ok", MakeBool(env, false));
+        napi_set_named_property(env, errObj, "bytesTransferred", MakeInt64(env, 0));
+        napi_set_named_property(env, errObj, "error", MakeString(env, "missing adbSync options object"));
+        napi_set_named_property(env, errObj, "reason", MakeString(env, "error"));
+        napi_set_named_property(env, errObj, "deviceBanner", MakeString(env, ""));
+        napi_resolve_deferred(env, deferred, errObj);
+        return promise;
+    }
+
+    AdbSyncTask *task = new AdbSyncTask();
+    task->req.host = ReadNamedStringProp(env, argv[0], "host");
+    task->req.port = ReadNamedIntProp(env, argv[0], "port", 5555);
+    task->req.direction = ReadNamedStringProp(env, argv[0], "direction");
+    task->req.remotePath = ReadNamedStringProp(env, argv[0], "remotePath");
+    task->req.localPath = ReadNamedStringProp(env, argv[0], "localPath");
+    int rawMode = ReadNamedIntProp(env, argv[0], "mode", 0644);
+    task->req.mode = rawMode > 0 ? static_cast<uint32_t>(rawMode) : 0644U;
+    std::string keyDir = ReadNamedStringProp(env, argv[0], "keyDir");
+    task->req.keyDir = keyDir.empty() ? gKeyDir : keyDir;
+    task->req.timeoutSeconds = ReadNamedIntProp(env, argv[0], "timeoutSeconds", 60);
+
+    napi_value promise = nullptr;
+    napi_create_promise(env, &task->deferred, &promise);
+    napi_create_async_work(env, nullptr, MakeString(env, "swshellAdbSync"), AdbSyncExecute, AdbSyncComplete,
+                            task, &task->work);
+    napi_queue_async_work(env, task->work);
+    return promise;
+}
+
+struct AdbGetPubKeyTask {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string keyDir;
+    swshell::AdbAuthPublicKeyResult res;
+};
+
+void AdbGetPubKeyExecute(napi_env /*env*/, void *data)
+{
+    AdbGetPubKeyTask *task = static_cast<AdbGetPubKeyTask *>(data);
+    task->res = swshell::GetAdbAuthPublicKey(task->keyDir);
+}
+
+void AdbGetPubKeyComplete(napi_env env, napi_status /*status*/, void *data)
+{
+    AdbGetPubKeyTask *task = static_cast<AdbGetPubKeyTask *>(data);
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    napi_set_named_property(env, obj, "ok", MakeBool(env, task->res.ok));
+    napi_set_named_property(env, obj, "payload", MakeString(env, task->res.payload));
+    napi_set_named_property(env, obj, "error", MakeString(env, task->res.error));
+    napi_resolve_deferred(env, task->deferred, obj);
+    napi_delete_async_work(env, task->work);
+    delete task;
+}
+
+napi_value AdbGetAuthPublicKey(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value argv[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    std::string keyDir;
+    if (argc >= 1 && argv[0] != nullptr) {
+        napi_valuetype argType = napi_undefined;
+        if (napi_typeof(env, argv[0], &argType) == napi_ok && argType == napi_string) {
+            size_t len = 0;
+            napi_get_value_string_utf8(env, argv[0], nullptr, 0, &len);
+            if (len > 0) {
+                keyDir.resize(len);
+                napi_get_value_string_utf8(env, argv[0], keyDir.data(), len + 1, &len);
+            }
+        }
+    }
+    if (keyDir.empty()) {
+        keyDir = gKeyDir;
+    }
+
+    AdbGetPubKeyTask *task = new AdbGetPubKeyTask();
+    task->keyDir = keyDir;
+
+    napi_value promise = nullptr;
+    napi_create_promise(env, &task->deferred, &promise);
+    napi_create_async_work(env, nullptr, MakeString(env, "swshellAdbGetAuthPublicKey"),
+                           AdbGetPubKeyExecute, AdbGetPubKeyComplete, task, &task->work);
+    napi_queue_async_work(env, task->work);
+    return promise;
+}
+
+struct AdbSignTokenTask {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string keyDir;
+    std::vector<uint8_t> token;
+    swshell::AdbSignTokenResult res;
+};
+
+static napi_value MakeUint8Array(napi_env env, const std::vector<uint8_t> &bytes)
+{
+    void *bufData = nullptr;
+    napi_value ab = nullptr;
+    napi_create_arraybuffer(env, bytes.size(), &bufData, &ab);
+    if (bufData != nullptr && !bytes.empty()) {
+        std::memcpy(bufData, bytes.data(), bytes.size());
+    }
+    napi_value u8 = nullptr;
+    napi_create_typedarray(env, napi_uint8_array, bytes.size(), ab, 0, &u8);
+    return u8;
+}
+
+static bool ReadBinaryArg(napi_env env, napi_value val, std::vector<uint8_t> &out)
+{
+    out.clear();
+    if (val == nullptr) {
+        return false;
+    }
+    bool isTypedArray = false;
+    if (napi_is_typedarray(env, val, &isTypedArray) == napi_ok && isTypedArray) {
+        napi_typedarray_type type = napi_uint8_array;
+        size_t length = 0;
+        void *data = nullptr;
+        napi_value ab = nullptr;
+        size_t byteOffset = 0;
+        if (napi_get_typedarray_info(env, val, &type, &length, &data, &ab, &byteOffset) == napi_ok && data != nullptr) {
+            size_t elemSize = 1;
+            switch (type) {
+                case napi_int16_array:
+                case napi_uint16_array:
+                    elemSize = 2;
+                    break;
+                case napi_int32_array:
+                case napi_uint32_array:
+                case napi_float32_array:
+                    elemSize = 4;
+                    break;
+                case napi_float64_array:
+                case napi_bigint64_array:
+                case napi_biguint64_array:
+                    elemSize = 8;
+                    break;
+                default:
+                    elemSize = 1;
+                    break;
+            }
+            const size_t totalBytes = length * elemSize;
+            const uint8_t *bytes = static_cast<const uint8_t *>(data);
+            out.assign(bytes, bytes + totalBytes);
+            return true;
+        }
+        return false;
+    }
+    bool isArrayBuffer = false;
+    if (napi_is_arraybuffer(env, val, &isArrayBuffer) == napi_ok && isArrayBuffer) {
+        void *data = nullptr;
+        size_t byteLen = 0;
+        if (napi_get_arraybuffer_info(env, val, &data, &byteLen) == napi_ok && data != nullptr) {
+            const uint8_t *bytes = static_cast<const uint8_t *>(data);
+            out.assign(bytes, bytes + byteLen);
+            return true;
+        }
+    }
+    return false;
+}
+
+void AdbSignTokenExecute(napi_env /*env*/, void *data)
+{
+    AdbSignTokenTask *task = static_cast<AdbSignTokenTask *>(data);
+    task->res = swshell::SignAdbToken(task->keyDir, task->token);
+}
+
+void AdbSignTokenComplete(napi_env env, napi_status /*status*/, void *data)
+{
+    AdbSignTokenTask *task = static_cast<AdbSignTokenTask *>(data);
+    napi_value obj = nullptr;
+    napi_create_object(env, &obj);
+    napi_set_named_property(env, obj, "ok", MakeBool(env, task->res.ok));
+    napi_set_named_property(env, obj, "signature", MakeUint8Array(env, task->res.signature));
+    napi_set_named_property(env, obj, "error", MakeString(env, task->res.error));
+    napi_resolve_deferred(env, task->deferred, obj);
+    napi_delete_async_work(env, task->work);
+    delete task;
+}
+
+napi_value AdbSignAuthToken(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value argv[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+
+    std::vector<uint8_t> tokenBytes;
+    if (argc < 1 || !ReadBinaryArg(env, argv[0], tokenBytes) || tokenBytes.empty()) {
+        napi_deferred deferred = nullptr;
+        napi_value promise = nullptr;
+        napi_create_promise(env, &deferred, &promise);
+        napi_value errObj = nullptr;
+        napi_create_object(env, &errObj);
+        napi_set_named_property(env, errObj, "ok", MakeBool(env, false));
+        napi_set_named_property(env, errObj, "signature", MakeUint8Array(env, {}));
+        napi_set_named_property(env, errObj, "error", MakeString(env, "missing or empty ADB auth token buffer"));
+        napi_resolve_deferred(env, deferred, errObj);
+        return promise;
+    }
+
+    std::string keyDir;
+    if (argc >= 2 && argv[1] != nullptr) {
+        napi_valuetype argType = napi_undefined;
+        if (napi_typeof(env, argv[1], &argType) == napi_ok && argType == napi_string) {
+            size_t len = 0;
+            napi_get_value_string_utf8(env, argv[1], nullptr, 0, &len);
+            if (len > 0) {
+                keyDir.resize(len);
+                napi_get_value_string_utf8(env, argv[1], keyDir.data(), len + 1, &len);
+            }
+        }
+    }
+    if (keyDir.empty()) {
+        keyDir = gKeyDir;
+    }
+
+    AdbSignTokenTask *task = new AdbSignTokenTask();
+    task->keyDir = keyDir;
+    task->token = std::move(tokenBytes);
+
+    napi_value promise = nullptr;
+    napi_create_promise(env, &task->deferred, &promise);
+    napi_create_async_work(env, nullptr, MakeString(env, "swshellAdbSignAuthToken"),
+                           AdbSignTokenExecute, AdbSignTokenComplete, task, &task->work);
+    napi_queue_async_work(env, task->work);
+    return promise;
+}
+
 /* --- DSH Host Integration ---------------------------------------------- */
 
 struct DshClaimTask {
@@ -1107,6 +1465,10 @@ napi_value InitAll(napi_env env, napi_value exports)
         { "runJs", nullptr, RunJs, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "runPython", nullptr, RunPython, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "sshExec", nullptr, SshExec, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "adbExec", nullptr, AdbExec, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "adbSync", nullptr, AdbSync, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "adbGetAuthPublicKey", nullptr, AdbGetAuthPublicKey, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "adbSignAuthToken", nullptr, AdbSignAuthToken, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "dshHostStart", nullptr, DshHostStart, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "dshHostStop", nullptr, DshHostStop, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "dshHostGetSnapshot", nullptr, DshHostGetSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
