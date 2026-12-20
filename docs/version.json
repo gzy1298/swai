@@ -1,11 +1,11 @@
 {
-  "version": "1.0.11",
-  "versionCode": "673d08c",
-  "tag": "v1.0.11",
-  "downloadUrl": "https://github.com/shuwei-ai/swai/releases/download/v1.0.11/Swai-1.0.11-unsigned.hap",
+  "version": "1.0.12",
+  "versionCode": "d3473e8",
+  "tag": "v1.0.12",
+  "downloadUrl": "https://github.com/shuwei-ai/swai/releases/download/v1.0.12/Swai-1.0.12-unsigned.hap",
   "mirrors": [
-    "https://cdn.gh-proxy.org/https://github.com/shuwei-ai/swai/releases/download/v1.0.11/Swai-1.0.11-unsigned.hap",
-    "https://github.ednovas.xyz/https://github.com/shuwei-ai/swai/releases/download/v1.0.11/Swai-1.0.11-unsigned.hap"
+    "https://cdn.gh-proxy.org/https://github.com/shuwei-ai/swai/releases/download/v1.0.12/Swai-1.0.12-unsigned.hap",
+    "https://github.ednovas.xyz/https://github.com/shuwei-ai/swai/releases/download/v1.0.12/Swai-1.0.12-unsigned.hap"
   ],
-  "releaseUrl": "https://github.com/shuwei-ai/swai/releases/tag/v1.0.11"
+  "releaseUrl": "https://github.com/shuwei-ai/swai/releases/tag/v1.0.12"
 }
