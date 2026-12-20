@@ -14,30 +14,50 @@
  */
 import { usbManager } from '@kit.BasicServicesKit';
 import common from '@ohos.app.ability.common';
+import hilog from '@ohos.hilog';
 import {
   adbGetAuthPublicKeyNative,
   adbSignAuthTokenNative
 } from './NativeBridge';
+
+const DOMAIN: number = 0x3F00;
+const TAG: string = 'UsbAdb';
 
 const ADB_CLASS: number = 0xff;
 const ADB_SUBCLASS: number = 0x42;
 const ADB_PROTOCOL: number = 0x01;
 const USB_ENDPOINT_XFER_BULK: number = 2;
 const USB_DIR_IN_MASK: number = 0x80;
+const USB_REQ_TYPE_ENDPOINT_OUT: number = 0x02;
+const USB_REQ_CLEAR_FEATURE: number = 0x01;
+const USB_FEATURE_ENDPOINT_HALT: number = 0x00;
 
 const A_SYNC: number = 0x434e5953;
-const A_CNXN: number = 0x4e58434e;
+const A_CNXN: number = 0x4e584e43;
 const A_OPEN: number = 0x4e45504f;
 const A_OKAY: number = 0x59414b4f;
 const A_CLSE: number = 0x45534c43;
 const A_WRTE: number = 0x45545257;
 const A_AUTH: number = 0x48545541;
 
+const ADB_VERSION_LEGACY: number = 0x01000000;
 const ADB_VERSION_SKIP_CHECKSUM: number = 0x01000001;
+const ADB_MAX_PAYLOAD_V1: number = 4096;
 const ADB_MAX_PAYLOAD_V2: number = 256 * 1024;
 const ADB_AUTH_TOKEN: number = 1;
 const ADB_AUTH_SIGNATURE: number = 2;
 const ADB_AUTH_RSAPUBLICKEY: number = 3;
+
+function adbCommandName(cmd: number): string {
+  if (cmd === A_SYNC) return 'SYNC';
+  if (cmd === A_CNXN) return 'CNXN';
+  if (cmd === A_OPEN) return 'OPEN';
+  if (cmd === A_OKAY) return 'OKAY';
+  if (cmd === A_CLSE) return 'CLSE';
+  if (cmd === A_WRTE) return 'WRTE';
+  if (cmd === A_AUTH) return 'AUTH';
+  return `0x${cmd.toString(16)}`;
+}
 
 export type UsbBootstrapProgressCallback = (message: string) => void;
 
@@ -364,6 +384,63 @@ export class UsbAdbBootstrapper {
     return { totalUsbDevices: devices.length, target: null };
   }
 
+  private static async clearEndpointHalt(
+    pipe: usbManager.USBDevicePipe,
+    ep: usbManager.USBEndpoint,
+    label: string
+  ): Promise<void> {
+    try {
+      const req: usbManager.USBDeviceRequestParams = {
+        bmRequestType: USB_REQ_TYPE_ENDPOINT_OUT,
+        bRequest: USB_REQ_CLEAR_FEATURE,
+        wValue: USB_FEATURE_ENDPOINT_HALT,
+        wIndex: ep.address & 0xff,
+        wLength: 0,
+        data: new Uint8Array(0)
+      };
+      const ret = await usbManager.usbControlTransfer(pipe, req, 1000);
+      hilog.info(DOMAIN, TAG, 'CLEAR_FEATURE(HALT) %{public}s (ep=0x%{public}s) ret=%{public}d',
+        label, (ep.address & 0xff).toString(16), ret);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'CLEAR_FEATURE(HALT) %{public}s (ep=0x%{public}s) skipped: %{public}s',
+        label, (ep.address & 0xff).toString(16), `${err}`);
+    }
+  }
+
+  private static async prepareUsbEndpoints(
+    pipe: usbManager.USBDevicePipe,
+    iface: usbManager.USBInterface,
+    epIn: usbManager.USBEndpoint,
+    epOut: usbManager.USBEndpoint
+  ): Promise<void> {
+    try {
+      const setRet = usbManager.setInterface(pipe, iface);
+      hilog.info(DOMAIN, TAG, 'setInterface(id=%{public}d, alt=%{public}d) ret=%{public}d',
+        iface.id, iface.alternateSetting, setRet);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'setInterface failed (non-fatal): %{public}s', `${err}`);
+    }
+
+    await UsbAdbBootstrapper.clearEndpointHalt(pipe, epOut, 'OUT');
+    await UsbAdbBootstrapper.clearEndpointHalt(pipe, epIn, 'IN');
+
+    // Best-effort drain of any stale packets left in device IN FIFO from an earlier session
+    const drainSize = Math.max(512, epIn.maxPacketSize > 0 ? epIn.maxPacketSize : 512);
+    for (let i = 0; i < 2; i++) {
+      try {
+        const buf = new Uint8Array(drainSize);
+        const n = await usbManager.bulkTransfer(pipe, epIn, buf, 120);
+        if (n > 0) {
+          hilog.info(DOMAIN, TAG, 'Drained %{public}d stale bytes from IN pipe (round %{public}d)', n, i + 1);
+          continue;
+        }
+        break;
+      } catch (_drainErr) {
+        break;
+      }
+    }
+  }
+
   private static async writeUsbMessage(
     pipe: usbManager.USBDevicePipe,
     epOut: usbManager.USBEndpoint,
@@ -447,8 +524,8 @@ export class UsbAdbBootstrapper {
       if (n === 0) {
         continue;
       }
-      if (n !== 24) {
-        // Discard stale leftover USB bulk packet from a previous session
+      if (n < 24) {
+        // Discard stale leftover short USB bulk packet from a previous session
         continue;
       }
 
@@ -471,6 +548,11 @@ export class UsbAdbBootstrapper {
 
       const payload = new Uint8Array(dataLength);
       let got = 0;
+      if (n > 24 && dataLength > 0) {
+        const inlineLen = Math.min(n - 24, dataLength);
+        payload.set(hdrBuf.subarray(24, 24 + inlineLen), 0);
+        got = inlineLen;
+      }
       let payloadQuickFails = 0;
       while (got < dataLength) {
         const payRem = deadlineMs - Date.now();
@@ -758,6 +840,18 @@ export class UsbAdbBootstrapper {
     try {
       pipe = usbManager.connectDevice(target.device);
       const claimRet = usbManager.claimInterface(pipe, target.iface, true);
+      hilog.info(
+        DOMAIN,
+        TAG,
+        'Matched USB ADB device=%{public}s vid=0x%{public}s pid=0x%{public}s iface=%{public}d epOut=0x%{public}s epIn=0x%{public}s claimRet=%{public}d',
+        usbName,
+        (target.device.vendorId ?? 0).toString(16),
+        (target.device.productId ?? 0).toString(16),
+        target.iface.id,
+        (target.epOut.address & 0xff).toString(16),
+        (target.epIn.address & 0xff).toString(16),
+        claimRet
+      );
       if (claimRet !== 0) {
         return UsbAdbBootstrapper.failResult(
           port,
@@ -768,26 +862,56 @@ export class UsbAdbBootstrapper {
       }
       claimed = true;
 
+      await UsbAdbBootstrapper.prepareUsbEndpoints(pipe, target.iface, target.epIn, target.epOut);
+
       const deadlineMs = Date.now() + timeoutSec * 1000;
       emit('已打开 USB 通道，正在进行 ADB 握手...');
 
-      const bannerBytes = encodeUtf8('host::features=shell_v2,cmd,stat_v2', true);
+      // Standard AOSP CNXN payload has no trailing NUL; keep a legacy fallback if device stays silent.
+      const bannerBytes = encodeUtf8('host::features=shell_v2,cmd,stat_v2', false);
+      hilog.info(DOMAIN, TAG, 'Sending A_CNXN v2 (ver=0x%{public}s, maxdata=%{public}d, bannerLen=%{public}d)',
+        ADB_VERSION_SKIP_CHECKSUM.toString(16), ADB_MAX_PAYLOAD_V2, bannerBytes.length);
       const cnxnSent = await UsbAdbBootstrapper.writeUsbMessage(
         pipe, target.epOut, A_CNXN, ADB_VERSION_SKIP_CHECKSUM, ADB_MAX_PAYLOAD_V2, bannerBytes, 3000
       );
       if (!cnxnSent) {
+        hilog.error(DOMAIN, TAG, 'Failed to write A_CNXN v2 header/payload');
         return UsbAdbBootstrapper.failResult(port, usbName, 'usb_write_failed', '发送 ADB 握手帧 (A_CNXN) 失败。');
       }
 
       let sentSignature = false;
       let sentPublicKey = false;
+      let sentLegacyFallback = false;
+      let receivedAnyPacket = false;
       let verifyChecksum = false;
       let deviceBanner = '';
       let handshakeOk = false;
 
       for (let round = 0; round < 16 && Date.now() < deadlineMs; round++) {
-        const rd = await UsbAdbBootstrapper.readUsbMessage(pipe, target.epIn, deadlineMs, false);
+        // On first response before any packet arrives, probe for 5s then retry once with legacy CNXN
+        const roundDeadline = (!receivedAnyPacket && !sentLegacyFallback)
+          ? Math.min(deadlineMs, Date.now() + 5000)
+          : deadlineMs;
+        const rd = await UsbAdbBootstrapper.readUsbMessage(pipe, target.epIn, roundDeadline, false);
         if (rd.status !== 'ok' || rd.message === null) {
+          if (!receivedAnyPacket && !sentLegacyFallback && rd.status === 'timeout' && Date.now() + 2000 < deadlineMs) {
+            sentLegacyFallback = true;
+            hilog.warn(DOMAIN, TAG, 'No reply to A_CNXN v2 within 5s; clearing endpoints and retrying legacy A_CNXN');
+            emit('设备未响应首次握手，正在复位端点并尝试兼容握手...');
+            await UsbAdbBootstrapper.clearEndpointHalt(pipe, target.epOut, 'OUT-retry');
+            await UsbAdbBootstrapper.clearEndpointHalt(pipe, target.epIn, 'IN-retry');
+            const legacyBanner = encodeUtf8('host::', false);
+            const fallbackSent = await UsbAdbBootstrapper.writeUsbMessage(
+              pipe, target.epOut, A_CNXN, ADB_VERSION_LEGACY, ADB_MAX_PAYLOAD_V1, legacyBanner, 3000
+            );
+            if (!fallbackSent) {
+              hilog.error(DOMAIN, TAG, 'Failed to write legacy A_CNXN fallback');
+              return UsbAdbBootstrapper.failResult(port, usbName, 'usb_write_failed', '发送兼容 ADB 握手帧失败。');
+            }
+            continue;
+          }
+          hilog.warn(DOMAIN, TAG, 'USB ADB handshake read ended: status=%{public}s receivedAny=%{public}s sentPubKey=%{public}s err=%{public}s',
+            rd.status, receivedAnyPacket ? 'true' : 'false', sentPublicKey ? 'true' : 'false', rd.error);
           if (sentPublicKey && rd.status === 'timeout') {
             return UsbAdbBootstrapper.failResult(
               port,
@@ -804,13 +928,26 @@ export class UsbAdbBootstrapper {
               '老安卓手机拒绝了 USB 调试授权或连接被断开。'
             );
           }
+          if (!receivedAnyPacket && rd.status === 'timeout') {
+            return UsbAdbBootstrapper.failResult(
+              port,
+              usbName,
+              'no_adb_response',
+              '已发送 USB ADB 握手但目标手机无响应：请解锁老手机，开启「USB 调试」与「仅充电模式下允许 ADB 调试」（或把 USB 模式切为「传输文件」）后重试。'
+            );
+          }
           return UsbAdbBootstrapper.failResult(port, usbName, rd.status, rd.error || 'USB ADB 握手失败');
         }
 
+        receivedAnyPacket = true;
         const msg = rd.message;
+        hilog.info(DOMAIN, TAG, 'RX ADB cmd=%{public}s arg0=0x%{public}s arg1=0x%{public}s len=%{public}d',
+          adbCommandName(msg.command), msg.arg0.toString(16), msg.arg1.toString(16), msg.dataLength);
         if (msg.command === A_CNXN) {
           verifyChecksum = msg.arg0 < ADB_VERSION_SKIP_CHECKSUM;
           deviceBanner = decodeUtf8(msg.payload);
+          hilog.info(DOMAIN, TAG, 'USB ADB handshake OK: verifyChecksum=%{public}s banner=%{public}s',
+            verifyChecksum ? 'true' : 'false', deviceBanner);
           handshakeOk = true;
           break;
         }
@@ -829,6 +966,7 @@ export class UsbAdbBootstrapper {
                 `本地 RSA-2048 签名失败: ${signRes.error || 'unknown'}`
               );
             }
+            hilog.info(DOMAIN, TAG, 'Sending A_AUTH SIGNATURE (len=%{public}d)', signRes.signature.length);
             const ok = await UsbAdbBootstrapper.writeUsbMessage(
               pipe, target.epOut, A_AUTH, ADB_AUTH_SIGNATURE, 0, signRes.signature, 3000
             );
@@ -848,6 +986,7 @@ export class UsbAdbBootstrapper {
               );
             }
             const pubBytes = encodeUtf8(pubRes.payload, true);
+            hilog.info(DOMAIN, TAG, 'Sending A_AUTH RSAPUBLICKEY (len=%{public}d)', pubBytes.length);
             const ok = await UsbAdbBootstrapper.writeUsbMessage(
               pipe, target.epOut, A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, pubBytes, 3000
             );
@@ -883,6 +1022,8 @@ export class UsbAdbBootstrapper {
         pipe, target.epIn, target.epOut, 1, probeCmd, probeDeadline, verifyChecksum, false
       );
       const parsed = parseAndroidUsbProbeOutput(probeRes.output, deviceBanner);
+      hilog.info(DOMAIN, TAG, 'USB probe ok=%{public}s model=%{public}s wifiIp=%{public}s',
+        probeRes.ok ? 'true' : 'false', parsed.model || 'unknown', parsed.wifiIp || 'none');
 
       // Step 3: Issue `tcpip:<port>` to switch adbd into TCP/IP listening mode
       emit(`正在开启 adb tcpip ${port}...`);
@@ -890,6 +1031,9 @@ export class UsbAdbBootstrapper {
       const tcpipRes = await UsbAdbBootstrapper.openAndReadStream(
         pipe, target.epIn, target.epOut, 2, `tcpip:${port}`, tcpipDeadline, verifyChecksum, true
       );
+      hilog.info(DOMAIN, TAG, 'USB tcpip:%{public}d ok=%{public}s disconnected=%{public}s out=%{public}s err=%{public}s',
+        port, tcpipRes.ok ? 'true' : 'false', tcpipRes.disconnectedAfterOpen ? 'true' : 'false',
+        tcpipRes.output.trim(), tcpipRes.error);
 
       if (!tcpipRes.ok) {
         return UsbAdbBootstrapper.failResult(

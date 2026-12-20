@@ -1169,20 +1169,6 @@ export struct RemoteSshPage {
           }
           .width('100%')
 
-          Button('USB 插线一键开启老安卓 5555')
-            .width('100%')
-            .height(38)
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .backgroundColor('rgba(15, 118, 110, 0.10)')
-            .fontColor('#0F766E')
-            .border({ width: 1, color: 'rgba(15, 118, 110, 0.25)' })
-            .borderRadius(12)
-            .onClick(() => {
-              this.openAddForm('adb', false);
-              void this.runUsbTcpipBootstrap();
-            })
-
           if (!this.hasHiShPreset()) {
             Button('一键预填本机 HiSH Linux (127.0.0.1:2222)')
               .width('100%')
