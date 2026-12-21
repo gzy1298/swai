@@ -1,4 +1,4 @@
-# Codex 子进程的 OHOS 适配
+# Codex 的 OHOS 进程内适配
 
 补丁对应 [openai/codex 的 6d54857](https://github.com/openai/codex/tree/6d5485746bb95778e985fd7045971805cf0fa73e)，目标为 `aarch64-unknown-linux-ohos`。请在该版本的独立源码目录和开发分支上应用一次。保留上游 Apache-2.0 许可和版权声明。
 
@@ -12,10 +12,23 @@ git -C $CodexSource apply --check $patch
 if ($LASTEXITCODE -eq 0) { git -C $CodexSource apply $patch }
 ```
 
+## 共享库入口
+
+在 Swai 根目录给同一 Codex 构建副本添加仅在 OHOS 编译的模块。原有 Codex 登录、HTTP 客户端及 TLS 实现保持原样。
+
+```powershell
+$patch = (Resolve-Path 'tools/codex-ohos/0005-codex-ohos-library.patch').Path
+git -C $CodexSource apply --check $patch
+if ($LASTEXITCODE -ne 0) { throw 'Check Codex revision or existing patch' }
+git -C $CodexSource apply $patch
+if ($LASTEXITCODE -ne 0) { throw 'Patch failed' }
+[IO.File]::Copy((Resolve-Path 'tools/codex-ohos/swai_ohos.rs').Path, (Join-Path $CodexSource 'codex-rs/cli/src/swai_ohos.rs'), $false)
+```
+
 先完成下方两版 nix 的适配，配置 DevEco Native Clang、OHOS sysroot、CMake 和目标 OpenSSL 静态库。从 Codex 的 `codex-rs` 目录使用下方 Cargo 配置构建。
 
 ```powershell
-cargo build --locked --offline --config $ConfigPath --target aarch64-unknown-linux-ohos -p codex-cli --bin codex -j 4
+cargo rustc --locked --offline --config $ConfigPath --target aarch64-unknown-linux-ohos -p codex-cli --lib --crate-type cdylib -j 4 -- -C link-arg=-Wl,-soname,libcodex_ohos.so
 ```
 
 可用 SDK 的 `llvm-nm -u` 检查目标 `libcodex_utils_pty-*.rlib`，应引用 `dlsym`，不应直接依赖 `posix_spawn_file_actions_addchdir_np`。仍需在手机沙箱验证子进程能启动并使用指定的工作目录。
@@ -44,7 +57,7 @@ nix028 = { package = "nix", path = "D:/projects/swai-ohos-probe/nix-0.28.0" }
 
 ## 手机执行验证
 
-从 Swai 仓库根目录运行。将 `$Binary` 指向已交叉编译的 codex，`$NativeSdk` 指向 SDK 的 openharmony/native，`$Destination` 使用仓库外尚不存在的绝对路径。脚本使用上游图标，将许可证和 NOTICE 加入包内，另存去符号的可执行文件。
+从 Swai 仓库根目录运行。将 `$Binary` 指向已交叉编译的 `libcodex_cli.so`，`$NativeSdk` 指向 SDK 的 openharmony/native，`$Destination` 使用仓库外尚不存在的绝对路径。脚本使用上游图标，将许可证和 NOTICE 加入包内，另存去符号的可执行文件。
 
 ```powershell
 .\tools\codex-ohos\New-Probe.ps1 -CodexRoot $CodexSource -Binary $Binary -NativeSdk $NativeSdk -Destination $Destination
@@ -52,4 +65,10 @@ Set-Location -LiteralPath $Destination
 hvigorw assembleHap --mode module -p product=default -p module=entry@default --no-daemon
 ```
 
-独立包名为 `com.gzy1298.swaicodexprobe`。只在外部项目内由本人配置调试签名。检查 HAP 中的 `libs/arm64-v8a/libcodex.so` 与打包前文件的 SHA-256 一致。该文件是 PIE 可执行文件，名称用于放进原生库目录。此探针不请求网络权限，只允许在应用进程内通过 posix_spawn 启动固定的 `codex --version` 子进程。界面可停止，20 秒超时，沙箱 files/probe.log 仅记录时间、固定动作、状态和数字版本。须真机运行后才能判断沙箱是否允许执行。
+独立包名为 `com.gzy1298.swaicodexprobe`。只在外部项目内由本人配置调试签名。确认包内 `libs/arm64-v8a/libcodex_ohos.so` 与去符号后的库 SHA-256 一致。旧版独立可执行文件不应进入新包。
+
+1. 「验证本地核心」经 NAPI 后台线程加载共享库，调用 Codex 的消息处理、启动配置和构建信息接口。将界面上的 PID 和 hdc shell pidof com.gzy1298.swaicodexprobe 对照。
+2. 「检查官方连接」使用系统 CA 目录，在 Codex 官方登录站点执行无凭据的 HTTPS HEAD 检查。HTTP 状态只反映该次请求，不代表登录成功。
+3. 仅本人点击「获取官方设备码」。官方 codex-login 管理请求、轮询和凭据存储，目录为应用私有 files/.codex。设备码只显示在手机界面，等待授权期间禁止截屏、抓取界面树或转录设备码。应用不得把授权材料、原始错误或登录响应写入日志。
+
+日志只记录动作类别与开始、结束、停止。紧急停止请求取消当前异步任务。此阶段尚未开放模型对话或文件访问。

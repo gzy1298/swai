@@ -14,8 +14,10 @@ if ($dest.StartsWith("$repo\", [StringComparison]::OrdinalIgnoreCase)) { throw '
 $strip = (Get-Item -LiteralPath "$NativeSdk\llvm\bin\llvm-strip.exe").FullName
 $binaryPath = (Get-Item -LiteralPath $Binary).FullName
 $headers = & "$NativeSdk\llvm\bin\llvm-readelf.exe" -hld $binaryPath
-if ($LASTEXITCODE -or !($headers -match 'AArch64') -or !($headers -match 'FLAGS_1.*PIE') -or
-    !($headers -match '/lib/ld-musl-aarch64.so.1')) { throw 'Expected the OHOS arm64 PIE.' }
+if ($LASTEXITCODE -or !($headers -match 'AArch64') -or ($headers -match 'FLAGS_1.*PIE') -or
+    !($headers -match 'SONAME.*libcodex_ohos\.so')) { throw 'Expected the OHOS arm64 Codex shared library.' }
+$symbols = & "$NativeSdk\llvm\bin\llvm-nm.exe" -D --defined-only $binaryPath
+if ($LASTEXITCODE -or !($symbols -match ' T swai_codex_run$')) { throw 'Codex entry point missing.' }
 Copy-Item -LiteralPath "$PSScriptRoot\probe" -Destination $dest -Recurse
 foreach ($file in 'AppScope\resources\base\media\background.png',
                     'AppScope\resources\base\media\foreground.png',
@@ -32,6 +34,6 @@ foreach ($file in 'LICENSE','NOTICE') {
 [IO.File]::Copy("$repo\LICENSE", "$raw\swai-LICENSE.txt", $false)
 $libs = "$dest\entry\libs\arm64-v8a"
 [IO.Directory]::CreateDirectory($libs) | Out-Null
-& $strip --strip-all -o "$libs\libcodex.so" $binaryPath
+& $strip --strip-all -o "$libs\libcodex_ohos.so" $binaryPath
 if ($LASTEXITCODE) { throw 'Unable to prepare the embedded binary.' }
-Get-FileHash -LiteralPath "$libs\libcodex.so"
+Get-FileHash -LiteralPath "$libs\libcodex_ohos.so"

@@ -1,0 +1,11 @@
+diff --git a/codex-rs/cli/src/lib.rs b/codex-rs/cli/src/lib.rs
+index 4fc840f48fac518fd36f45111fc16232ab03341d..f4147db215a8d15057a80c400f7d7f66731b077e 100644
+--- a/codex-rs/cli/src/lib.rs
++++ b/codex-rs/cli/src/lib.rs
+@@ -198,3 +198,6 @@ pub struct WindowsCommand {
+     #[arg(trailing_var_arg = true)]
+     pub command: Vec<String>,
+ }
++
++#[cfg(target_env = "ohos")]
++mod swai_ohos;
