@@ -33,4 +33,4 @@ $cfg = 'patch.crates-io.nix.path="D:/projects/swai-ohos-probe/nix-0.29.0"'
 cargo build --locked --offline --config $cfg --target aarch64-unknown-linux-ohos -p codex-cli --bin codex -j 4
 ```
 
-当前验证只覆盖长度类型选择。将 nix 作为本地路径依赖编译时，`sockopt.rs` 的 `GetCString` 仍触发 `deny(unused)`，尚未产出完整的目标库。
+本地路径依赖仍启用 `#![deny(unused)]`。在同一 nix 0.29.0 源码目录依次应用 0002 和 `0003-nix-0.29.0-ohos-getcstring.patch` 后再编译。0003 仅在 OHOS 排除只有 Apple 平台使用的 `GetCString`、对应实现和专用导入。已生成 OHOS 目标库。

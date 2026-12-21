@@ -1,0 +1,29 @@
+diff --git a/src/sys/socket/sockopt.rs b/src/sys/socket/sockopt.rs
+--- a/src/sys/socket/sockopt.rs
++++ b/src/sys/socket/sockopt.rs
+@@ -5,7 +5,9 @@ use crate::sys::time::TimeVal;
+ use crate::Result;
+ use cfg_if::cfg_if;
+ use libc::{self, c_int, c_void, socklen_t};
+-use std::ffi::{CStr, CString, OsStr, OsString};
++#[cfg(not(target_env = "ohos"))]
++use std::ffi::{CStr, CString};
++use std::ffi::{OsStr, OsString};
+ use std::mem::{self, MaybeUninit};
+ use std::os::unix::ffi::OsStrExt;
+ use std::os::unix::io::{AsFd, AsRawFd};
+@@ -1589,12 +1591,14 @@ impl<'a> Set<'a, OsString> for SetOsString<'a> {
+     }
+ }
+
++#[cfg(not(target_env = "ohos"))]
+ /// Getter for a `CString` value.
+ struct GetCString<T: AsMut<[u8]>> {
+     len: socklen_t,
+     val: MaybeUninit<T>,
+ }
+
++#[cfg(not(target_env = "ohos"))]
+ impl<T: AsMut<[u8]>> Get<CString> for GetCString<T> {
+     fn uninit() -> Self {
+         GetCString {
