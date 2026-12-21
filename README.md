@@ -13,7 +13,7 @@
 [![Architecture](https://img.shields.io/badge/Runtime-In--Process%20DSH%20Harness-4F46E5?style=flat-square)](#-系统架构-architecture)
 [![License](https://img.shields.io/badge/License-Apache%202.0-0F766E?style=flat-square)](LICENSE)
 
-[产品官网](https://shuwei-ai.github.io/swai/) · [快速开始](#-快速开始-getting-started) · [界面预览](#-界面预览-screenshots) · [使用案例](#-使用案例-use-cases) · [系统架构](#-系统架构-architecture) · [跨应用自动化配置](#-跨应用控制与自动化配置-cross-app-automation-setup) · [下载 Release](https://github.com/shuwei-ai/swai/releases)
+[产品官网](https://shuwei-ai.github.io/swai/) · [宣传片](https://shuwei-ai.github.io/swai/#video) · [快速开始](#-快速开始-getting-started) · [界面预览](#-界面预览-screenshots) · [使用案例](#-使用案例-use-cases) · [系统架构](#-系统架构-architecture) · [跨应用自动化配置](#-跨应用控制与自动化配置-cross-app-automation-setup) · [下载 Release](https://github.com/shuwei-ai/swai/releases)
 
 </div>
 
@@ -35,6 +35,20 @@
 | 💻 **离线沙箱、终端与原生多机 SSH** | 内置 **CPython 3.13 + HarmonyOS JSVM (V8)** 离线代码沙箱、**xterm.js WebGL** 全屏 Shell 终端，以及 **原生 SSH-2.0 多主机客户端**（支持同时管理 HiSH 本地 Linux 与多台远程服务器，按别名/主机路由并发执行） |
 | 🧩 **自定义 MCP 与 ClashBox 协同** | 支持接入自定义 MCP 服务器；可连接 ClashBox 的 AI MCP 服务（Streamable HTTP），在对话中查询 HTTPS 解码抓包、编写与校验模块脚本 |
 | 🔒 **端侧隐私优先** | 运行环境、工作区文件与本地凭证均保留在设备端，代码开源可审计 |
+
+---
+
+## ▶️ 宣传片 (Promo Video)
+
+<div align="center">
+
+[![Swai 宣传片封面：52 秒看懂 Swai](docs/video/poster.jpg)](https://shuwei-ai.github.io/swai/#video)
+
+**52 秒 · 1080p · 真机实拍 + 端侧代码演示 + 旁白字幕**
+
+[▶ 在线观看](https://shuwei-ai.github.io/swai/#video) · [下载 MP4](docs/video/swai-promo.mp4)
+
+</div>
 
 ---
 
