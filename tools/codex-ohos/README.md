@@ -19,3 +19,18 @@ cargo build --locked --target aarch64-unknown-linux-ohos -p codex-cli --bin code
 ```
 
 可用 SDK 的 `llvm-nm -u` 检查目标 `libcodex_utils_pty-*.rlib`，应引用 `dlsym`，不应直接依赖 `posix_spawn_file_actions_addchdir_np`。仍需在手机沙箱验证子进程能启动并使用指定的工作目录。
+
+## nix 0.29.0 的 OHOS 长度类型
+
+`0002-nix-0.29.0-ohos-cmsg.patch` 仅调整 `src/sys/socket/mod.rs` 中两个互补的平台条件。OHOS 复用 `libc::c_uint` 分支。其他平台沿用原条件，不新增类型转换。
+
+请先按 Codex 锁文件校验 crates.io 的 nix 0.29.0 源码包，SHA-256 为 `71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46`。将补丁应用到单独解包的 nix 0.29.0 根目录，保留 LICENSE。不要直接编辑 Cargo 缓存。
+
+在已应用子进程补丁的独立 Codex 构建副本中，用 Cargo 的 `patch.crates-io.nix.path` 指向该目录。核对构建副本的 Cargo.lock 只改变 nix 0.29.0 的来源，其他版本保持不变。以下是本次编译命令，需在副本的锁文件已适配本地路径后运行。
+
+```powershell
+$cfg = 'patch.crates-io.nix.path="D:/projects/swai-ohos-probe/nix-0.29.0"'
+cargo build --locked --offline --config $cfg --target aarch64-unknown-linux-ohos -p codex-cli --bin codex -j 4
+```
+
+当前验证只覆盖长度类型选择。将 nix 作为本地路径依赖编译时，`sockopt.rs` 的 `GetCString` 仍触发 `deny(unused)`，尚未产出完整的目标库。
