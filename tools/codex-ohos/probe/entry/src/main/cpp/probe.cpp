@@ -4,11 +4,13 @@
 #include <chrono>
 #include <csignal>
 #include <ctime>
+#include <cstdio>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mutex>
 #include <spawn.h>
 #include <string>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -56,7 +58,14 @@ std::string Error(const char *stage, int code)
 std::string Run(const std::string &home)
 {
     const auto path = Executable();
-    if (access(path.c_str(), F_OK) != 0) return Error("locate", errno);
+    struct stat st{};
+    if (stat(path.c_str(), &st) != 0) return Error("stat", errno);
+    const int xerr = access(path.c_str(), X_OK) == 0 ? 0 : errno;
+    char info[160]{};
+    snprintf(info, sizeof(info), "uid=%u mode=%04o bytes=%lld X_OK errno=%d",
+             static_cast<unsigned>(getuid()), static_cast<unsigned>(st.st_mode & 0777),
+             static_cast<long long>(st.st_size), xerr);
+    Record(home, info);
     int p[2];
     if (pipe2(p, O_CLOEXEC | O_NONBLOCK) != 0) return Error("pipe", errno);
     std::string h = "HOME=" + home, c = "CODEX_HOME=" + home + "/.codex";
@@ -65,18 +74,21 @@ std::string Run(const std::string &home)
     char *envp[] = {h.data(), c.data(), nullptr};
     pid_t pid = -1;
     posix_spawn_file_actions_t actions;
+    bool attempted = false;
     int err = posix_spawn_file_actions_init(&actions);
     if (!err) {
         err = posix_spawn_file_actions_adddup2(&actions, p[1], STDOUT_FILENO);
-        if (!err) err = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-        if (!err) err = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-        if (!err) err = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv, envp);
+        if (!err) err = posix_spawn_file_actions_adddup2(&actions, p[1], STDERR_FILENO);
+        if (!err) {
+            attempted = true;
+            err = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv, envp);
+        }
         posix_spawn_file_actions_destroy(&actions);
     }
     close(p[1]);
     if (err) {
         close(p[0]);
-        return Error("posix_spawn", err);
+        return Error(attempted ? "posix_spawn" : "file_actions", err) + "\n" + info;
     }
     int status = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
