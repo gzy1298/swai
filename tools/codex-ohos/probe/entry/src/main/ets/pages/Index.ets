@@ -11,6 +11,7 @@ struct Index {
   @State action: number = -1
   @State coreReady: boolean = false
   @State tlsReady: boolean = false
+  @State pageCheck: string = ''
   @State code: string = ''
   private generation: number = 0
   private dns: string = ''
@@ -23,6 +24,7 @@ struct Index {
     if (this.action === 0) this.coreReady = message.startsWith('核心自检通过')
     if (this.action === 1) this.tlsReady = message.includes('TLS 已验证')
     if (this.action === 1 && this.dns.length > 0) message += '\n' + this.dns
+    if (this.action === 1) this.pageCheck = message
     this.action = -1
     this.generation++
     this.status = message
@@ -31,6 +33,8 @@ struct Index {
   private async checkNetwork(): Promise<void> {
     if (this.action >= 0 || !this.coreReady) return
     this.action = 1
+    this.tlsReady = false
+    this.pageCheck = ''
     this.dns = ''
     this.status = '正在检查系统域名解析…'
     const request = ++this.generation
@@ -62,6 +66,7 @@ struct Index {
       }
     }
     if (kind === 0) this.tlsReady = false
+    if (kind !== 2) this.pageCheck = ''
     const error: string = probe.start(context.filesDir, kind, ca)
     if (error.length > 0) {
       this.finish(error)
@@ -96,8 +101,11 @@ struct Index {
       Column({ space: 14 }) {
         Text('SWAI  /  ARM64').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#176857')
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
-        Text('在应用进程内运行。连接检查不会申请设备码。')
+        Text('网页检查与设备码申请分开显示。请勿分享设备码。')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
+        if (this.status.startsWith('设备码 POST') && this.pageCheck.length > 0) {
+          Text(this.pageCheck).fontSize(14).lineHeight(20).fontColor('#465E6B')
+        }
         Text(this.status).fontSize(16).lineHeight(24).fontColor('#143B35').padding(16).width('100%')
           .backgroundColor('#E1F2EA').borderRadius(16)
         if (this.code.length > 0) {

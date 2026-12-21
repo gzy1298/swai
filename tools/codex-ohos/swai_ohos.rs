@@ -17,6 +17,62 @@ fn publish(cb: Notify, text: &str) {
     }
 }
 
+// Only match the fixed message shape from codex-login's request_user_code.
+// Never forward an upstream message, response body, URL or header to the UI.
+fn usercode_status(message: &str) -> Option<u16> {
+    let raw = message
+        .strip_prefix("device code request failed with status ")?
+        .split_ascii_whitespace()
+        .next()?;
+    if raw.len() != 3 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u16>().ok().filter(|n| (300..600).contains(n))
+}
+
+fn usercode_failure(error: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let http = |n: u16| {
+        let hint = match n {
+            403 => "申请被拒绝，尚未进入账号确认",
+            404 => "服务未提供设备码登录",
+            429 => "请求受限，请稍后再试",
+            500..=599 => "服务暂时异常",
+            _ => "设备码申请未通过",
+        };
+        format!("设备码 POST · HTTP {n}\n{hint}")
+    };
+    if error.kind() == ErrorKind::NotFound {
+        return http(404);
+    }
+    if let Some(inner) = error.get_ref() {
+        if let Some(e) = inner.downcast_ref::<codex_http_client::HttpError>() {
+            if let Some(code) = e.status() {
+                return http(code.as_u16());
+            }
+            let kind = if e.is_timeout() {
+                "请求超时"
+            } else if e.is_connect() {
+                "连接未建立"
+            } else if e.is_builder() {
+                "客户端初始化失败"
+            } else if e.is_body() {
+                "响应读取失败"
+            } else {
+                "传输错误"
+            };
+            return format!("设备码 POST · {kind}");
+        }
+        if inner.is::<serde_json::Error>() {
+            return "设备码 POST · 数据格式异常".into();
+        }
+    }
+    if let Some(code) = usercode_status(&error.to_string()) {
+        return http(code);
+    }
+    "设备码 POST · 未取得可识别的状态".into()
+}
+
 async fn run(home: PathBuf, action: i32, update: Notify) -> Result<String, &'static str> {
     let pieces = [
         ContentItem::InputText {
@@ -71,17 +127,35 @@ async fn run(home: PathBuf, action: i32, update: Notify) -> Result<String, &'sta
             }
             "HTTPS 连接失败"
         })?;
+        let challenge = response
+            .headers()
+            .get("cf-mitigated")
+            .is_some_and(|h| h.as_bytes().eq_ignore_ascii_case(b"challenge"));
+        let hint = if challenge {
+            "\n网页要求 Cloudflare 验证"
+        } else if response.status().as_u16() == 403 {
+            "\n网页拒绝 HEAD，设备码接口待测"
+        } else {
+            ""
+        };
         return Ok(format!(
-            "官方登录站点 · TLS 已验证\nHTTP {}",
+            "登录页 HEAD · TLS 已验证\nHTTP {}{hint}",
             response.status().as_u16()
         ));
     }
     if action != 2 {
         return Err("未知操作");
     }
-    let device = codex_login::request_device_code(&opts)
-        .await
-        .map_err(|_| "未能获取设备码，请检查网络或账号设置")?;
+    let device = match tokio::time::timeout(
+        Duration::from_secs(35),
+        codex_login::request_device_code(&opts),
+    )
+    .await
+    {
+        Ok(Ok(device)) => device,
+        Ok(Err(error)) => return Ok(usercode_failure(&error)),
+        Err(_) => return Err("设备码 POST · 请求超时"),
+    };
     publish(
         update,
         &format!("{}\n{}", device.verification_url, device.user_code),
@@ -127,7 +201,7 @@ pub unsafe extern "C" fn swai_codex_run(
             .enable_all()
             .build()
             .map_err(|_| "无法创建异步运行时")?;
-        let limit = if action == 2 { 930 } else { 25 };
+        let limit = if action == 2 { 960 } else { 25 };
         let result = rt.block_on(async {
             tokio::select! {
                 biased;
