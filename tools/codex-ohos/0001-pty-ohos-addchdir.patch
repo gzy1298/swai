@@ -1,0 +1,14 @@
+diff --git a/codex-rs/utils/pty/src/posix_child.rs b/codex-rs/utils/pty/src/posix_child.rs
+index 06052253cac8246b8d74ff60e65801ab7803abea..9e9f080b084340536b71a5edf220f4f78c0d4393 100644
+--- a/codex-rs/utils/pty/src/posix_child.rs
++++ b/codex-rs/utils/pty/src/posix_child.rs
+@@ -110,7 +110,8 @@ impl NativeChild {
+             ChildDropPolicy::ReapOnly => Some(reaper::sender()?),
+         };
+
+-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
++        // OHOS libc may lack this extension. Reuse the compatibility path when absent.
++        #[cfg(all(target_os = "linux", any(target_env = "gnu", target_env = "ohos")))]
+         let addchdir = {
+             // SAFETY: dlsym returns the documented function signature when present.
+             let symbol = unsafe {
