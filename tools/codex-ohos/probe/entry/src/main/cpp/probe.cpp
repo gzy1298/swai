@@ -15,7 +15,7 @@
 
 namespace {
 using Notify = void (*)(const char *);
-using Run = void (*)(const char *, int, Notify, bool (*)(), Notify);
+using Run = void (*)(const char *, const char *, int, Notify, bool (*)(), Notify);
 std::mutex guard;
 std::atomic_bool cancelled{false};
 bool busy = false;
@@ -24,19 +24,20 @@ std::string prompt;
 struct Job {
     std::string home;
     std::string ca;
+    std::string input;
     int action;
 };
 
-void Audit(const Job &job, const char *event)
+bool Audit(const Job &job, const char *event)
 {
     // Never log the device prompt, errors from auth, nor any account state.
     int fd = open((job.home + "/probe.log").c_str(),
                   O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return;
-    const char *names[] = {"core", "tls", "device_flow"};
+    if (fd < 0) return false;
+    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "files"};
     std::string line = std::to_string(time(nullptr)) + " " + names[job.action] + " " + event + "\n";
-    (void)write(fd, line.data(), line.size());
-    close(fd);
+    bool ok = write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
+    return close(fd) == 0 && ok;
 }
 
 bool Cancelled() { return cancelled.load(); }
@@ -80,7 +81,7 @@ void *Worker(void *data)
             resolver = getaddrinfo("auth.openai.com", nullptr, &hints, &addresses);
             if (addresses) freeaddrinfo(addresses);
         }
-        run(job.home.c_str(), job.action, OnPrompt, Cancelled, OnFinish);
+        run(job.home.c_str(), job.input.c_str(), job.action, OnPrompt, Cancelled, OnFinish);
         if (job.action == 1 && !Cancelled()) {
             std::lock_guard<std::mutex> lock(guard);
             status += "\ngetaddrinfo=" + std::to_string(resolver);
@@ -101,23 +102,26 @@ napi_value Text(napi_env env, const std::string &s)
 
 napi_value Start(napi_env env, napi_callback_info info)
 {
-    size_t count = 3, len = 0;
-    napi_value args[3];
-    char dir[1024]{}, ca[1024]{};
+    size_t count = 4, len = 0;
+    napi_value args[4];
+    char dir[1024]{}, ca[1024]{}, input[4097]{};
     int32_t action = -1;
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 3 ||
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 2 ||
+        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 4 ||
         napi_get_value_string_utf8(env, args[2], ca, sizeof(ca), &len) != napi_ok ||
-        len >= sizeof(ca)-1) return Text(env, "参数错误");
+        len >= sizeof(ca)-1 ||
+        napi_get_value_string_utf8(env, args[3], nullptr, 0, &len) != napi_ok || len >= sizeof(input) ||
+        napi_get_value_string_utf8(env, args[3], input, sizeof(input), &len) != napi_ok ||
+        std::string(input).size() != len) return Text(env, "参数错误");
     std::lock_guard<std::mutex> lock(guard);
     if (busy) return Text(env, "上一项操作仍在结束");
     busy = true;
     cancelled = false;
     status.clear();
     prompt.clear();
-    auto *job = new Job{dir, ca, action};
+    auto *job = new Job{dir, ca, input, action};
     pthread_attr_t attr;
     pthread_t thread;
     int rc = pthread_attr_init(&attr);
@@ -157,15 +161,31 @@ napi_value Stop(napi_env env, napi_callback_info)
     return Text(env, "");
 }
 
+napi_value AuditFiles(napi_env env, napi_callback_info info)
+{
+    napi_value args[2];
+    size_t count = 2, len = 0;
+    int32_t event = -1;
+    char dir[1024]{};
+    const char *events[] = {"start", "success", "failed", "stop"};
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+        napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
+        len >= sizeof(dir)-1 || dir[0] != '/' ||
+        napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 3)
+        return Text(env, "参数错误");
+    return Text(env, Audit(Job{dir, "", "", 5}, events[event]) ? "" : "工具日志不可用");
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor props[] = {
+        {"auditFiles", nullptr, AuditFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"poll", nullptr, Poll, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"devicePrompt", nullptr, DevicePrompt, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 4, props);
+    napi_define_properties(env, exports, 5, props);
     return exports;
 }
 napi_module module = {1, 0, nullptr, Init, "swaiprobe", nullptr, {nullptr}};

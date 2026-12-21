@@ -73,7 +73,12 @@ fn usercode_failure(error: &std::io::Error) -> String {
     "设备码 POST · 未取得可识别的状态".into()
 }
 
-async fn run(home: PathBuf, action: i32, update: Notify) -> Result<String, &'static str> {
+async fn run(
+    home: PathBuf,
+    action: i32,
+    message: String,
+    update: Notify,
+) -> Result<String, &'static str> {
     let pieces = [
         ContentItem::InputText {
             text: "Swai".into(),
@@ -96,6 +101,14 @@ async fn run(home: PathBuf, action: i32, update: Notify) -> Result<String, &'sta
             info.target().unwrap_or("unknown"),
             std::process::id()
         ));
+    }
+    if matches!(action, 3 | 4) {
+        use codex_core::swai_turn::{Outcome, run};
+        return Ok(match run(home, message, action == 4).await {
+            Ok(Outcome::ListDownloads) => "files:list_download".into(),
+            Ok(Outcome::Reply(text)) => format!("Codex 回复\n{text}"),
+            Err(reason) => reason,
+        });
     }
     let mut opts = ServerOptions::new(
         home,
@@ -177,16 +190,17 @@ async fn cancelled(cb: Cancel) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn swai_codex_run(
     dir: *const c_char,
+    input: *const c_char,
     action: i32,
     update: Notify,
     cancel: Cancel,
     finish: Notify,
 ) {
     let result = std::panic::catch_unwind(|| {
-        if dir.is_null() {
+        if input.is_null() || dir.is_null() {
             return Err("无沙箱目录");
         }
-        let home = PathBuf::from(
+        let message=unsafe {CStr::from_ptr(input)}.to_str().map_err(|_|"输入无效")?.to_owned(); let home = PathBuf::from(
             unsafe { CStr::from_ptr(dir) }
                 .to_str()
                 .map_err(|_| "无效沙箱目录")?,
@@ -197,16 +211,16 @@ pub unsafe extern "C" fn swai_codex_run(
         }
         std::fs::create_dir_all(&home).map_err(|_| "无法创建 Codex 沙箱目录")?;
         BuildInfo::initialize("6d54857");
-        let rt = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_stack_size(8*1024*1024)
             .enable_all()
             .build()
             .map_err(|_| "无法创建异步运行时")?;
-        let limit = if action == 2 { 960 } else { 25 };
+        let limit = if action == 2 { 960 } else if action>=3 {120} else { 25 };
         let result = rt.block_on(async {
             tokio::select! {
                 biased;
                 () = cancelled(cancel) => Err("已停止"),
-                value = tokio::time::timeout(Duration::from_secs(limit),run(home,action,update)) =>
+                value = tokio::time::timeout(Duration::from_secs(limit),run(home,action,message,update)) =>
                     value.map_err(|_| "操作超时")?,
             }
         });

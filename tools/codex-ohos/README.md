@@ -23,6 +23,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Check Codex revision or existing patch' }
 git -C $CodexSource apply $patch
 if ($LASTEXITCODE -ne 0) { throw 'Patch failed' }
 [IO.File]::Copy((Resolve-Path 'tools/codex-ohos/swai_ohos.rs').Path, (Join-Path $CodexSource 'codex-rs/cli/src/swai_ohos.rs'), $false)
+$turnPatch = (Resolve-Path 'tools/codex-ohos/0006-ohos-turn.patch').Path
+git -C $CodexSource apply --check $turnPatch
+if ($LASTEXITCODE -ne 0) { throw 'Check Codex revision or existing turn patch' }
+git -C $CodexSource apply $turnPatch
+if ($LASTEXITCODE -ne 0) { throw 'Turn patch failed' }
+[IO.File]::Copy((Resolve-Path 'tools/codex-ohos/swai_turn.rs').Path, (Join-Path $CodexSource 'codex-rs/core/src/swai_turn.rs'), $false)
 ```
 
 先完成下方两版 nix 的适配，配置 DevEco Native Clang、OHOS sysroot、CMake 和目标 OpenSSL 静态库。从 Codex 的 `codex-rs` 目录使用下方 Cargo 配置构建。
@@ -71,7 +77,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default --n
 2. 「检查官方连接」使用系统 CA 目录，在 Codex 官方登录站点执行无凭据的 HTTPS HEAD 检查。HTTP 状态只反映该次请求，不代表登录成功。
 3. 仅本人点击「获取官方设备码」。官方 codex-login 管理请求、轮询和凭据存储，目录为应用私有 files/.codex。设备码只显示在手机界面，等待授权期间禁止截屏、抓取界面树或转录设备码。应用不得把授权材料、原始错误或登录响应写入日志。
 
-日志只记录动作类别与开始、结束、停止。紧急停止请求取消当前异步任务。此阶段尚未开放模型对话或文件访问。
+日志只记录动作类别与开始、结束、停止。紧急停止请求取消当前异步任务。初次登录时请先展开「登录与诊断」。
 
 ### 设备码诊断（0.2.2）
 
@@ -80,3 +86,14 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default --n
 「获取官方设备码」调用官方 `codex_login::request_device_code` 一次。OHOS 适配层只从其固定格式错误中读取三位 HTTP 状态码，或显示超时、连接、数据格式等类别。界面不展示原始错误、响应体或请求头。申请成功后仅在手机显示官方验证地址和一次性设备码，由本人完成登录。授权轮询期间的 403 或 404 由官方库按等待状态处理，不能当作申请失败。
 
 排查时只反馈两项状态和是否有网页验证提示。不要发送设备码、含码截图或凭据。未确认失败阶段前保持同一网络条件。
+
+### 单轮对话与只读 files（0.3.0）
+
+共享库及 NAPI 参数同时更新，必须成对打包。沿用原包名和签名，使用 hdc install -r 覆盖安装。无需手动迁移凭据。
+
+1. 点击「发送消息」，核对弹窗文字后本人确认。看到「Codex 回复」与模型文本，才说明已验证官方订阅对话。普通消息没有工具权限。
+2. 点击「请 Codex 列出应用下载目录」，核对固定请求后确认。此请求只声明无参数的 files。必须收到单次合法函数调用和流完成事件才会进入 ArkTS。纯文本回复不会触发工具。
+3. 若系统提示，请本人确认访问应用下载目录。沿用 Swai PublicFileTool 的 CoreFileKit DOWNLOAD 逻辑，不执行可写探测。只显示前 50 项或目录为空，不递归，不把结果发回模型。工具开始、结果类别与停止记录在沙箱 probe.log，不含文件名、消息或凭据。
+4. 紧急停止会取消等待，已发送的消息不能撤回。系统选择器可手动返回，迟到结果会丢弃。
+
+这是独立验证包，原 Swai 的 DSH 保持不变，尚无同包切换。

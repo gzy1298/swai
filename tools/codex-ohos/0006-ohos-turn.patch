@@ -1,0 +1,10 @@
+diff --git a/codex-rs/core/src/lib.rs b/codex-rs/core/src/lib.rs
+index 57b6c311c47cdb4ef26becbaab3143c7293d8fee..c88531e3903ac838bc1a76ce36463fbcc52ace19 100644
+--- a/codex-rs/core/src/lib.rs
++++ b/codex-rs/core/src/lib.rs
+@@ -336,2 +336,5 @@ pub use environment_selection::validate_environment_ids_and_cwds;
+ mod runtime_auth;
+ pub use runtime_auth::build_runtime_auth_manager;
++
++#[cfg(target_env = "ohos")]
++pub mod swai_turn;
