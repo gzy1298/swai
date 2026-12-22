@@ -686,6 +686,102 @@ function measureTree(dir) {
   return { files, bytes };
 }
 
+function mergeGenui(staging, genuiStaging) {
+  const genuiNm = path.join(genuiStaging, 'node_modules');
+  const mainNm = path.join(staging, 'node_modules');
+  for (const entry of fs.readdirSync(genuiNm, { withFileTypes: true })) {
+    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('@')) {
+      if (entry.name === '@deepseek-ai') continue;
+      const scopeSrc = path.join(genuiNm, entry.name);
+      const scopeDst = path.join(mainNm, entry.name);
+      fs.mkdirSync(scopeDst, { recursive: true });
+      for (const sub of fs.readdirSync(scopeSrc, { withFileTypes: true })) {
+        const subDst = path.join(scopeDst, sub.name);
+        if (!fs.existsSync(subDst)) {
+          fs.cpSync(path.join(scopeSrc, sub.name), subDst, { recursive: true });
+        }
+      }
+    } else {
+      const dst = path.join(mainNm, entry.name);
+      if (!fs.existsSync(dst)) {
+        fs.cpSync(path.join(genuiNm, entry.name), dst, { recursive: true });
+      }
+    }
+  }
+}
+function prepareMobile(staging) {
+  // Copy vendored dsh-voice-input-wb-asr plugin into runtime node_modules
+  let wbAsrVersion = null;
+  if (fs.existsSync(WB_ASR_VENDOR_DIR)) {
+    const wbAsrDst = path.join(staging, 'node_modules/dsh-voice-input-wb-asr');
+    if (fs.existsSync(wbAsrDst)) throw new Error("Expected fresh staging");
+    fs.cpSync(WB_ASR_VENDOR_DIR, wbAsrDst, { recursive: true });
+    const wbPkg = JSON.parse(fs.readFileSync(path.join(wbAsrDst, 'package.json'), 'utf8'));
+    wbAsrVersion = wbPkg.version || '0.10.1';
+    console.log(`[build_dsh_runtime] Bundled vendored dsh-voice-input-wb-asr@${wbAsrVersion}`);
+  }
+
+  // Copy bridge scripts
+  const bridgeDest = path.join(staging, 'bridge');
+  fs.mkdirSync(bridgeDest, { recursive: true });
+  if (fs.existsSync(BRIDGE_SRC_DIR)) {
+    for (const name of fs.readdirSync(BRIDGE_SRC_DIR)) {
+      const src = path.join(BRIDGE_SRC_DIR, name);
+      if (fs.statSync(src).isFile()) {
+        fs.copyFileSync(src, path.join(bridgeDest, name));
+      }
+    }
+  }
+  for (const topFile of ['cdp-driver.mjs', 'wechat-formatter.mjs', 'wechat-poster.mjs']) {
+    const srcPath = path.join(bridgeDest, topFile);
+    if (fs.existsSync(srcPath)) {
+      fs.copyFileSync(srcPath, path.join(staging, topFile));
+    }
+  }
+
+  // Pre-stub flock.js for OpenHarmony compatibility
+  const flockPath = path.join(staging, 'node_modules/@deepseek-ai/node-addon-system/lib/flock.js');
+  if (fs.existsSync(flockPath)) {
+    fs.writeFileSync(
+      flockPath,
+      'export function tryLockExclusive(_fd) { return Promise.resolve(); }\n' +
+        'export const __esModule = true;\n' +
+        'export default { tryLockExclusive };\n'
+    );
+    console.log('[build_dsh_runtime] Pre-stubbed node-addon-system/lib/flock.js');
+  }
+
+  // Register bundled @changfenhuang/dsh-genui and dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json
+  // so dsh plugin-manager recognizes them as installation-shipped bundles resolved from runtime node_modules.
+  const dshPkgPath = path.join(staging, 'node_modules/@deepseek-ai/dsh/package.json');
+  if (fs.existsSync(dshPkgPath)) {
+    const dshPkg = JSON.parse(fs.readFileSync(dshPkgPath, 'utf8'));
+    dshPkg.dependencies = dshPkg.dependencies || {};
+    dshPkg.dependencies['@changfenhuang/dsh-genui'] = '0.18.0';
+    if (wbAsrVersion) {
+      dshPkg.dependencies['dsh-voice-input-wb-asr'] = wbAsrVersion;
+    }
+    fs.writeFileSync(dshPkgPath, JSON.stringify(dshPkg, null, 2) + '\n');
+    console.log('[build_dsh_runtime] Registered @changfenhuang/dsh-genui & dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json');
+  }
+  // Allow bundled @changfenhuang/dsh-genui@0.18.0 to load on dsh 0.3.x without manual exemption
+  const genuiPkgPath = path.join(staging, 'node_modules/@changfenhuang/dsh-genui/package.json');
+  if (fs.existsSync(genuiPkgPath)) {
+    const genuiPkg = JSON.parse(fs.readFileSync(genuiPkgPath, 'utf8'));
+    if (genuiPkg.engines && typeof genuiPkg.engines.dsh === 'string' && !genuiPkg.engines.dsh.includes('0.3.0-alpha.1')) {
+      genuiPkg.engines.dsh = `${genuiPkg.engines.dsh} || >=0.3.0-alpha.1 <0.4.0`;
+      fs.writeFileSync(genuiPkgPath, JSON.stringify(genuiPkg, null, 2) + '\n');
+      console.log('[build_dsh_runtime] Updated @changfenhuang/dsh-genui engines.dsh for 0.3.x compatibility');
+    }
+  }
+
+  // Patch frontend-static for immutable /assets/* caching, blank session permission sync,
+  // plugin-manager live reconcile without hmr (for connectors/MCP switches), & pre-bundle active Cordis plugins
+  patchFrontendStaticCache(path.join(staging, 'node_modules'));
+  patchBlankSessionPermissionSync(path.join(staging, 'node_modules'));
+  patchPluginManagerLiveReconcile(path.join(staging, 'node_modules'));
+}
 function main() {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'swai-dsh-runtime-'));
   console.log(`[build_dsh_runtime] Staging @deepseek-ai/dsh@${dshVersion} in ${staging}`);
@@ -722,103 +818,13 @@ function main() {
         ['install', '--legacy-peer-deps', '--no-audit', '--no-fund', '--ignore-scripts', '--omit=optional', '--install-strategy=hoisted'],
         { cwd: genuiStaging, stdio: 'inherit' }
       );
-      const genuiNm = path.join(genuiStaging, 'node_modules');
-      const mainNm = path.join(staging, 'node_modules');
-      for (const entry of fs.readdirSync(genuiNm, { withFileTypes: true })) {
-        if (entry.name.startsWith('.')) continue;
-        if (entry.name.startsWith('@')) {
-          if (entry.name === '@deepseek-ai') continue;
-          const scopeSrc = path.join(genuiNm, entry.name);
-          const scopeDst = path.join(mainNm, entry.name);
-          fs.mkdirSync(scopeDst, { recursive: true });
-          for (const sub of fs.readdirSync(scopeSrc, { withFileTypes: true })) {
-            const subDst = path.join(scopeDst, sub.name);
-            if (!fs.existsSync(subDst)) {
-              fs.cpSync(path.join(scopeSrc, sub.name), subDst, { recursive: true });
-            }
-          }
-        } else {
-          const dst = path.join(mainNm, entry.name);
-          if (!fs.existsSync(dst)) {
-            fs.cpSync(path.join(genuiNm, entry.name), dst, { recursive: true });
-          }
-        }
-      }
+      mergeGenui(staging, genuiStaging);
     } finally {
       rmRf(genuiStaging);
     }
     rmRf(path.join(staging, 'package-lock.json'));
 
-    // Copy vendored dsh-voice-input-wb-asr plugin into runtime node_modules
-    let wbAsrVersion = null;
-    if (fs.existsSync(WB_ASR_VENDOR_DIR)) {
-      const wbAsrDst = path.join(staging, 'node_modules/dsh-voice-input-wb-asr');
-      rmRf(wbAsrDst);
-      fs.cpSync(WB_ASR_VENDOR_DIR, wbAsrDst, { recursive: true });
-      const wbPkg = JSON.parse(fs.readFileSync(path.join(wbAsrDst, 'package.json'), 'utf8'));
-      wbAsrVersion = wbPkg.version || '0.10.1';
-      console.log(`[build_dsh_runtime] Bundled vendored dsh-voice-input-wb-asr@${wbAsrVersion}`);
-    }
-
-    // Copy bridge scripts
-    const bridgeDest = path.join(staging, 'bridge');
-    fs.mkdirSync(bridgeDest, { recursive: true });
-    if (fs.existsSync(BRIDGE_SRC_DIR)) {
-      for (const name of fs.readdirSync(BRIDGE_SRC_DIR)) {
-        const src = path.join(BRIDGE_SRC_DIR, name);
-        if (fs.statSync(src).isFile()) {
-          fs.copyFileSync(src, path.join(bridgeDest, name));
-        }
-      }
-    }
-    for (const topFile of ['cdp-driver.mjs', 'wechat-formatter.mjs', 'wechat-poster.mjs']) {
-      const srcPath = path.join(bridgeDest, topFile);
-      if (fs.existsSync(srcPath)) {
-        fs.copyFileSync(srcPath, path.join(staging, topFile));
-      }
-    }
-
-    // Pre-stub flock.js for OpenHarmony compatibility
-    const flockPath = path.join(staging, 'node_modules/@deepseek-ai/node-addon-system/lib/flock.js');
-    if (fs.existsSync(flockPath)) {
-      fs.writeFileSync(
-        flockPath,
-        'export function tryLockExclusive(_fd) { return Promise.resolve(); }\n' +
-          'export const __esModule = true;\n' +
-          'export default { tryLockExclusive };\n'
-      );
-      console.log('[build_dsh_runtime] Pre-stubbed node-addon-system/lib/flock.js');
-    }
-
-    // Register bundled @changfenhuang/dsh-genui and dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json
-    // so dsh plugin-manager recognizes them as installation-shipped bundles resolved from runtime node_modules.
-    const dshPkgPath = path.join(staging, 'node_modules/@deepseek-ai/dsh/package.json');
-    if (fs.existsSync(dshPkgPath)) {
-      const dshPkg = JSON.parse(fs.readFileSync(dshPkgPath, 'utf8'));
-      dshPkg.dependencies = dshPkg.dependencies || {};
-      dshPkg.dependencies['@changfenhuang/dsh-genui'] = '0.18.0';
-      if (wbAsrVersion) {
-        dshPkg.dependencies['dsh-voice-input-wb-asr'] = wbAsrVersion;
-      }
-      fs.writeFileSync(dshPkgPath, JSON.stringify(dshPkg, null, 2) + '\n');
-      console.log('[build_dsh_runtime] Registered @changfenhuang/dsh-genui & dsh-voice-input-wb-asr in @deepseek-ai/dsh/package.json');
-    }
-    // Allow bundled @changfenhuang/dsh-genui@0.18.0 to load on dsh 0.3.x without manual exemption
-    const genuiPkgPath = path.join(staging, 'node_modules/@changfenhuang/dsh-genui/package.json');
-    if (fs.existsSync(genuiPkgPath)) {
-      const genuiPkg = JSON.parse(fs.readFileSync(genuiPkgPath, 'utf8'));
-      if (genuiPkg.engines && typeof genuiPkg.engines.dsh === 'string' && !genuiPkg.engines.dsh.includes('0.3.0-alpha.1')) {
-        genuiPkg.engines.dsh = `${genuiPkg.engines.dsh} || >=0.3.0-alpha.1 <0.4.0`;
-        fs.writeFileSync(genuiPkgPath, JSON.stringify(genuiPkg, null, 2) + '\n');
-        console.log('[build_dsh_runtime] Updated @changfenhuang/dsh-genui engines.dsh for 0.3.x compatibility');
-      }
-    }
-
-    // Patch frontend-static for immutable /assets/* caching, blank session permission sync,
-    // plugin-manager live reconcile without hmr (for connectors/MCP switches), & pre-bundle active Cordis plugins
-    patchFrontendStaticCache(path.join(staging, 'node_modules'));
-    patchBlankSessionPermissionSync(path.join(staging, 'node_modules'));
-    patchPluginManagerLiveReconcile(path.join(staging, 'node_modules'));
+    prepareMobile(staging);
     prebundleActiveCordisPlugins(staging, path.join(staging, 'node_modules'));
 
     // Prune dev-only artifacts & non-target native binaries
@@ -844,4 +850,35 @@ function main() {
   }
 }
 
-main();
+// Fresh inputs only. Do not execute installed plugins on the PC, prune, or clean up.
+function packagePrepared(root) {
+  const staging = path.join(root, 'mobile');
+  const archive = path.join(root, 'swai-dsh.zip');
+  if (fs.existsSync(archive)) throw new Error('Choose a fresh output path');
+  fs.mkdirSync(staging);
+  const modules = path.join(root, 'runtime', 'node_modules');
+  const skip = new Set(['@deepseek-ai/libreoffice-kit', '@deepseek-ai/libreoffice-kit-wasm',
+    '@vscode/ripgrep', '@vscode/ripgrep-arm64', '@vscode/ripgrep-x64', '@img', '@koromix',
+    'sharp', 'koffi', 'sherpa-onnx-node', 'node-pty/third_party/conpty']);
+  fs.cpSync(modules, path.join(staging, 'node_modules'), {
+    recursive: true, force: false, errorOnExist: true,
+    filter(source) {
+      const name = path.relative(modules, source).split(path.sep).join('/');
+      if (fs.lstatSync(source).isSymbolicLink()) throw new Error('Unexpected symlink');
+      return !skip.has(name) && !/^sherpa-onnx-/.test(name)
+        && !/^node-pty\/prebuilds\/(?!linux-arm64)/.test(name)
+        && !/\.(map|d\.ts|d\.mts|d\.cts|tsbuildinfo)$/i.test(name);
+    }
+  });
+  fs.copyFileSync(path.join(root, 'runtime', 'package.json'), path.join(staging, 'package.json'));
+  mergeGenui(staging, path.join(root, 'genui'));
+  prepareMobile(staging);
+  console.log('Prepared mobile runtime. Next run New-DshArchive.ps1.');
+}
+
+if (process.argv[2] === '--prepared') {
+  if (process.argv.length !== 4) throw new Error('Pass the prepared dependencies directory');
+  packagePrepared(path.resolve(process.argv[3]));
+} else {
+  main();
+}

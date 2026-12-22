@@ -3,6 +3,9 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import connection from '@ohos.net.connection';
 import { BusinessError } from '@kit.BasicServicesKit';
+import webview from '@ohos.web.webview'
+import dshHost from 'libswaidsh.so'
+import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import certificateManager from '@ohos.security.certManager';
 
@@ -20,6 +23,67 @@ struct Index {
   private generation: number = 0
   private dns: string = ''
   private timer: number = -1
+
+  @State dsh: boolean = false
+  @State mounted: boolean = false
+  @State ready: boolean = false
+  @State detail: string = '正在准备 DSH…'
+  private controller: webview.WebviewController = new webview.WebviewController()
+  private browserTimer: number = -1
+  private opened: boolean = false
+
+  private async launch(): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    try {
+      const runtime = await prepareDsh(ctx)
+      const reason: string = dshHost.start(runtime, ctx.filesDir)
+      if (reason) {
+        this.detail = reason
+        return
+      }
+      this.detail = '正在启动本机 Node 与 DSH…'
+      const until = Date.now() + 120000
+      this.browserTimer = setInterval(() => {
+        const page: string = dshHost.open()
+        if (!page && Date.now() < until) return
+        clearInterval(this.browserTimer)
+        this.browserTimer = -1
+        if (!page.startsWith('http://127.0.0.1:38927/')) {
+          this.detail = page ? 'DSH 引擎未能启动' : '等待 DSH 启动超时'
+          return
+        }
+        this.detail = '正在打开 DSH…'
+        try {
+          this.opened = true
+          this.controller.loadUrl(page)
+        } catch {
+          this.detail = '无法打开 DSH 本地界面'
+        }
+      }, 250)
+    } catch {
+      this.detail = 'DSH 运行时准备失败'
+    }
+  }
+
+  private switchDsh(): void {
+    if (this.action >= 0) return
+    this.dsh = true
+    this.mounted = true
+  }
+
+  private stopAll(): void {
+    probe.stop()
+    clearInterval(this.browserTimer)
+    this.getUIContext().getHostContext()?.getApplicationContext().killAllProcesses().catch(() => {
+      this.detail = '请在系统任务列表中关闭 Swai'
+    })
+  }
+
+  onBackPress(): boolean {
+    if (!this.dsh) return false
+    this.dsh = false
+    return true
+  }
 
   private finish(message: string): void {
     clearInterval(this.timer)
@@ -148,13 +212,24 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    clearInterval(this.browserTimer)
     if (this.action >= 0) this.stop()
   }
 
-  build() {
+  @Builder
+  codexView() {
     Scroll() {
       Column({ space: 14 }) {
-        Text('SWAI  /  ARM64').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#176857')
+        Row() {
+          Text('SWAI  /  CODEX').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#176857')
+          Blank()
+          Button('切换到 DSH').enabled(this.action < 0).height(38)
+            .backgroundColor('#143B55').onClick(() => this.switchDsh())
+        }.width('100%')
+        if (this.mounted) {
+          Text('切换保留 DSH 会话。如需停止两个引擎，请点全部停止。').fontSize(13)
+          Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())
+        }
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
         Text('单轮对话 · 官方订阅推理 · 文件名仅在本机显示')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
@@ -190,5 +265,42 @@ struct Index {
         }
       }.alignItems(HorizontalAlign.Start).width('100%').padding(26)
     }.width('100%').height('100%').backgroundColor('#F5F7FA')
+  }
+
+  build() {
+    Stack() {
+      if (!this.dsh) {
+        this.codexView()
+      }
+      if (this.mounted) {
+        Column() {
+          Row({ space: 8 }) {
+            Button('返回 Codex').onClick(() => { this.dsh = false }).backgroundColor('#176857')
+            Blank()
+            Text('DSH').fontWeight(FontWeight.Bold)
+            Blank()
+            Button('全部停止').onClick(() => this.stopAll()).backgroundColor('#A33232')
+          }.width('100%').padding(10)
+          if (!this.ready) {
+            Text(this.detail).fontSize(16).padding(12)
+          }
+          Web({ src: 'about:blank', controller: this.controller, incognitoMode: true })
+            .width('100%').layoutWeight(1).javaScriptAccess(true).domStorageAccess(true)
+            .fileAccess(false).onlineImageAccess(true)
+            .onControllerAttached(() => { this.launch() })
+            .onLoadIntercept((event) => {
+              if (!event || !event.data.isMainFrame()) return false
+              const target = event.data.getRequestUrl()
+              return target !== 'about:blank' && !target.startsWith('http://127.0.0.1:38927/')
+            })
+            .onPageEnd((event) => {
+              if (this.opened && event && event.url.startsWith('http://127.0.0.1:38927/')) {
+                this.ready = true
+              }
+            })
+        }.width('100%').height('100%').backgroundColor('#F5F7FA')
+          .visibility(this.dsh ? Visibility.Visible : Visibility.Hidden)
+      }
+    }.width('100%').height('100%')
   }
 }

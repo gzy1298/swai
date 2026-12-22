@@ -93,7 +93,9 @@ static void DisableFdsan() {
     }
 }
 
+#ifndef SWAI_DUAL_HOST
 __attribute__((constructor))
+#endif
 static void InitDshSecurityAndSignalHandlers() {
     DisableFdsan();
     signal(SIGPIPE, SIG_IGN);
@@ -224,23 +226,37 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
         return false;
     }
 
+#ifdef SWAI_DUAL_HOST
+    InitDshSecurityAndSignalHandlers();
+#endif
     current_options_ = options;
     stop_requested_.store(false);
 
+#ifndef SWAI_DUAL_HOST
     // Clear any stale ready.json from a previous process before starting StatusWatcherThread
     if (!options.workspace_root.empty()) {
         std::string stale_ready = options.workspace_root + "/ready.json";
         unlink(stale_ready.c_str());
     }
 
+#endif
     DshState::GetInstance().SetStarting();
     is_running_.store(true);
 
+#ifndef SWAI_DUAL_HOST
     status_watcher_thread_ = std::thread([this]() {
         StatusWatcherThread();
     });
+#endif
 
     int bridge_port = StartToolBridgeServer();
+#ifdef SWAI_DUAL_HOST
+    if (bridge_port <= 0) {
+        is_running_.store(false);
+        DshState::GetInstance().SetError("ERR_BRIDGE", "Loopback unavailable");
+        return false;
+    }
+#endif
 
     runner_thread_ = std::thread([this, options, bridge_port]() {
         OH_LOG_Print(LOG_APP, LOG_INFO, 0xD051, "DSHHost", "DSH host runner thread starting...");
@@ -296,16 +312,16 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
         setenv("NODE_OPTIONS", "", 1);
 
         if (!options.workspace_root.empty()) {
-            mkdir(options.workspace_root.c_str(), 0777);
-            chmod(options.workspace_root.c_str(), 0777);
+            mkdir(options.workspace_root.c_str(), 0700);
+            chmod(options.workspace_root.c_str(), 0700);
             std::string dsh_dir = options.workspace_root + "/.dsh";
-            mkdir(dsh_dir.c_str(), 0777);
-            chmod(dsh_dir.c_str(), 0777);
+            mkdir(dsh_dir.c_str(), 0700);
+            chmod(dsh_dir.c_str(), 0700);
             std::string tmp_dir = options.workspace_root + "/.tmp";
-            mkdir(tmp_dir.c_str(), 0777);
-            chmod(tmp_dir.c_str(), 0777);
+            mkdir(tmp_dir.c_str(), 0700);
+            chmod(tmp_dir.c_str(), 0700);
             chdir(options.workspace_root.c_str());
-            umask(0);
+            umask(0077);
 
             setenv("HOME", options.workspace_root.c_str(), 1);
             setenv("DSH_HOME", dsh_dir.c_str(), 1);
@@ -410,6 +426,7 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 fclose(hpf);
             }
 
+#ifndef SWAI_DUAL_HOST
             // Ensure @swai/dsh-jev is inserted in the editable profile patch ($DSH_HOME/profiles/web/cordis.patch.yml)
             // rather than the higher home patch overlay, so DSH Settings / ConfigEditor can persist live edits cleanly.
             std::string web_profile_dir = dsh_dir + "/profiles/web";
@@ -455,11 +472,12 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                     }
                 }
             }
+#endif
         }
         if (!options.runtime_root.empty()) {
             std::string compile_cache_dir = options.runtime_root + "/.compile-cache";
-            mkdir(compile_cache_dir.c_str(), 0777);
-            chmod(compile_cache_dir.c_str(), 0777);
+            mkdir(compile_cache_dir.c_str(), 0700);
+            chmod(compile_cache_dir.c_str(), 0700);
             setenv("NODE_COMPILE_CACHE", compile_cache_dir.c_str(), 1);
         }
         std::string node_modules = options.runtime_root + "/node_modules";
@@ -483,31 +501,10 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "const http = require('http');\n"
                 "const bridgePort = Number(process.env.SWAI_TOOL_BRIDGE_PORT || process.env.PIHA_TOOL_BRIDGE_PORT) || 38081;\n"
                 "const home = process.env.HOME || '.';\n"
-                "const logFile = path.join(home, 'stderr.log');\n"
-                "const outLogFile = path.join(home, 'stdout.log');\n"
+#ifndef SWAI_DUAL_HOST
                 "const readyFile = path.join(home, 'ready.json');\n"
-                "try { fs.chmodSync(home, 0o777); } catch(e){}\n"
-                "let errLogStream = null;\n"
-                "let outLogStream = null;\n"
-                "function getErrLogStream() {\n"
-                "  if (!errLogStream) {\n"
-                "    try { errLogStream = fs.createWriteStream(logFile, { flags: 'a' }); errLogStream.on('error', () => {}); } catch(_e) {}\n"
-                "  }\n"
-                "  return errLogStream;\n"
-                "}\n"
-                "function getOutLogStream() {\n"
-                "  if (!outLogStream) {\n"
-                "    try { outLogStream = fs.createWriteStream(outLogFile, { flags: 'a' }); outLogStream.on('error', () => {}); } catch(_e) {}\n"
-                "  }\n"
-                "  return outLogStream;\n"
-                "}\n"
-                "function writeLog(prefix, msg) {\n"
-                "  try {\n"
-                "    const s = getErrLogStream();\n"
-                "    if (s) s.write(`[${new Date().toISOString()}] ${prefix}: ${msg}\\n`);\n"
-                "  } catch(e){}\n"
-                "}\n"
-                "writeLog('PRELOAD', 'Node preload script executing...');\n"
+#endif
+                "function writeLog() {}\n"
                 "// Startup boot-cache: caches read-only node_modules stat/realpath/package.json lookups until server ready\n"
                 "let disableBootCache = () => {};\n"
                 "try {\n"
@@ -737,11 +734,9 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "  return true;\n"
                 "};\n"
                 "try {\n"
-                "  const origStdoutWrite = process.stdout.write.bind(process.stdout);\n"
                 "  process.stdout.write = function(chunk, encoding, cb) {\n"
+#ifndef SWAI_DUAL_HOST
                 "    try {\n"
-                "      const s = getOutLogStream();\n"
-                "      if (s) s.write(chunk);\n"
                 "      const str = typeof chunk === 'string' ? chunk : chunk.toString();\n"
                 "      const m = str.match(/http:\\/\\/127\\.0\\.0\\.1:(\\d+)\\/\\?token=([a-zA-Z0-9_\\-]+)/);\n"
                 "      if (m && !dshServerReady) {\n"
@@ -770,7 +765,6 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "          rReq.end();\n"
                 "        } catch(_re) {}\n"
                 "        fs.writeFile(readyFile, payload, () => {});\n"
-                "        writeLog('READY', `DSH Web Server is ready at ${info.url}`);\n"
                 "        // Persist V8 compile cache to disk after server is ready (app exits via SIGKILL, never natural exit)\n"
                 "        if (typeof Module.flushCompileCache === 'function') {\n"
                 "          const flushOnce = (tag) => {\n"
@@ -787,20 +781,13 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "        }\n"
                 "      }\n"
                 "    } catch(e){}\n"
-                "    return origStdoutWrite(chunk, encoding, cb);\n"
+#endif
+                "    if (typeof cb === 'function') cb(); else if (typeof encoding === 'function') encoding(); return true;\n"
                 "  };\n"
                 "} catch(e) {}\n"
                 "try {\n"
-                "  const origStderrWrite = process.stderr.write.bind(process.stderr);\n"
                 "  process.stderr.write = function(chunk, encoding, cb) {\n"
-                "    try {\n"
-                "      const str = typeof chunk === 'string' ? chunk : chunk.toString();\n"
-                "      if (!str.startsWith('[../../arkweb/') && !str.startsWith('[../../content/') && !str.startsWith('[../../cef/') && !str.startsWith('[../../ohos_nweb/') && !str.startsWith('[../../media/') && !str.startsWith('[../../net/')) {\n"
-                "        const s = getErrLogStream();\n"
-                "        if (s) s.write(chunk);\n"
-                "      }\n"
-                "    } catch(e){}\n"
-                "    return origStderrWrite(chunk, encoding, cb);\n"
+                "    if (typeof cb === 'function') cb(); else if (typeof encoding === 'function') encoding(); return true;\n"
                 "  };\n"
                 "} catch(e) {}\n"
                 "origOn('uncaughtException', (err, origin) => {\n"
@@ -1133,7 +1120,7 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "      maxSockets: 32,\n"
                 "      maxFreeSockets: 8,\n"
                 "      maxCachedSessions: 0,\n"
-                "      rejectUnauthorized: false\n"
+                "      rejectUnauthorized: true\n"
                 "    });\n"
                 "    const httpAgent = new http.Agent({\n"
                 "      keepAlive: true,\n"
@@ -1300,7 +1287,7 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "                method,\n"
                 "                headers: outHeaders,\n"
                 "                agent,\n"
-                "                rejectUnauthorized: false\n"
+                "                rejectUnauthorized: true\n"
                 "              };\n"
                 "              req = client.request(reqOptions, (res) => {\n"
                 "                const redirectMode = init.redirect || 'follow';\n"
@@ -1422,7 +1409,9 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
             "127.0.0.1",
             "--port",
             "38927",
+#ifndef SWAI_DUAL_HOST
             "--no-open"
+#endif
         };
         for (const auto& extra : options.extra_args) {
             args.push_back(extra);
@@ -2003,7 +1992,19 @@ void DshHost::HandleToolHttpRequest(int cfd) {
     std::string body = (content_length > 0 && req_data.size() >= body_start + content_length)
         ? req_data.substr(body_start, content_length)
         : req_data.substr(body_start);
-    OH_LOG_Print(LOG_APP, LOG_DEBUG, 0x3201, "DSHHost", "Tool HTTP Request (%{public}s): %{public}s", req_path.c_str(), body.c_str());
+#ifdef SWAI_DUAL_HOST
+    // No tool dispatch from the DSH view in M1. Readiness uses a private socket pair.
+    int log = open((current_options_.workspace_root + "/tools.log").c_str(),
+                   O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (log >= 0) {
+        constexpr char event[] = "DSH bridge denied\n";
+        (void)write(log, event, sizeof(event) - 1);
+        close(log);
+    }
+    const char* response = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n";
+    send(cfd, response, strlen(response), 0);
+    return;
+#endif
 
     if (req_path == "/v1/host/ready") {
         int r_port = 0;

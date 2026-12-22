@@ -63,10 +63,10 @@ nix028 = { package = "nix", path = "D:/projects/swai-ohos-probe/nix-0.28.0" }
 
 ## 手机执行验证
 
-从 Swai 仓库根目录运行。将 `$Binary` 指向已交叉编译的 `libcodex_cli.so`，`$NativeSdk` 指向 SDK 的 openharmony/native，`$Destination` 使用仓库外尚不存在的绝对路径。脚本使用上游图标，将许可证和 NOTICE 加入包内，另存去符号的可执行文件。
+从 Swai 仓库根目录运行。将 `$Binary` 指向已交叉编译的 `libcodex_cli.so`，`$NativeSdk` 指向 SDK 的 openharmony/native，`$Destination` 使用仓库外尚不存在的绝对路径。脚本使用上游图标，将许可证和 NOTICE 加入包内，另存去符号的共享库。先按下方 0.4.0 步骤准备 $DshPrepared。
 
 ```powershell
-.\tools\codex-ohos\New-Probe.ps1 -CodexRoot $CodexSource -Binary $Binary -NativeSdk $NativeSdk -Destination $Destination
+.\tools\codex-ohos\New-Probe.ps1 -CodexRoot $CodexSource -Binary $Binary -NativeSdk $NativeSdk -DshPrepared $DshPrepared -Destination $Destination
 Set-Location -LiteralPath $Destination
 hvigorw assembleHap --mode module -p product=default -p module=entry@default --no-daemon
 ```
@@ -96,4 +96,24 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default --n
 3. 若系统提示，请本人确认访问应用下载目录。沿用 Swai PublicFileTool 的 CoreFileKit DOWNLOAD 逻辑，不执行可写探测。只显示前 50 项或目录为空，不递归，不把结果发回模型。工具开始、结果类别与停止记录在沙箱 probe.log，不含文件名、消息或凭据。
 4. 紧急停止会取消等待，已发送的消息不能撤回。系统选择器可手动返回，迟到结果会丢弃。
 
-这是独立验证包，原 Swai 的 DSH 保持不变，尚无同包切换。
+0.3.0 是单独的 Codex 验证包。下方的 0.4.0 沿用它的包名和签名。
+
+### 同包切换（0.4.0）
+
+构建使用本目录下的 probe 工程和仓库原有的 dsh_host.cpp、dsh_host.h、dsh_state.h。主工程保留完整 Swai。双引擎包只声明 INTERNET，默认进入 Codex，首次点「切换到 DSH」才解压并启动 Node。返回 Codex 后保留 DSH 进程内会话，不会反复启动 Node。点「全部停止」结束本应用的进程。切换不会撤回已发出的请求。
+
+- 两个引擎共用应用沙箱，DSH 使用独立的 dsh-workspace，Codex 的登录状态由官方库管理。不同目录不提供操作系统级隔离。不要给 DSH 配置可读取应用私有目录的插件。
+- 仅把 DSH 的浏览器启动适配到进程内匿名套接字和隐私 WebView，限本机 127.0.0.1:38927。关掉入口网址打印，不使用原 AgentWorkspace 的认证跳过补丁。禁止抓取 WebView 地址、登录页或设备码。
+- 已保留原 DSH 运行时和网页。双引擎包拒绝 DSH 发往 Swai 原生工具桥的请求并记录拒绝事件。Codex 只开放经弹窗确认的单轮对话和只读 files。DSH 模型账号、其他工具和跨应用能力不在本次验收范围内。
+
+使用新的仓库外目录作为 $DshPrepared。根据 deps.json 下载并核对 libnode 的压缩包与解包后的 libnode.so 两个 SHA-256。把 libnode.so 放入 $DshPrepared。仅在获得安装许可后在两个空子目录中准备项目依赖。runtime 的 package.json 依赖为 @deepseek-ai/dsh 0.3.0-rc.4、debug 4.4.3、ms 2.1.3、zod 4.6.6，genui 依赖为 @changfenhuang/dsh-genui 0.18.0。在两个目录分别运行 npm install --no-audit --no-fund --ignore-scripts --omit=optional --install-strategy=hoisted --no-bin-links，genui 追加 --legacy-peer-deps。保留各自锁文件。
+
+从仓库根目录执行下列两步，再运行上文 New-Probe.ps1。仅使用 --prepared，原默认脚本含递归清理。此路径保留输入和暂存目录，跳过在电脑执行 DSH 插件的预打包优化。
+
+```powershell
+node tools/build_dsh_runtime.mjs --prepared $DshPrepared
+if ($LASTEXITCODE) { throw 'DSH staging failed' }
+.\tools\codex-ohos\New-DshArchive.ps1 -Prepared $DshPrepared
+```
+
+真机验收使用相同签名和 hdc install -r。确认 Codex → DSH 首页 → 返回 Codex，再由本人确认发送一条测试消息。若出现登录要求、超时或白屏，只记录步骤与错误类别。
