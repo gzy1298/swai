@@ -181,12 +181,12 @@ napi_value AuditFiles(napi_env env, napi_callback_info info)
     size_t count = 3, len = 0;
     int32_t event = -1, tool = 8;
     char dir[1024]{};
-    const char *events[] = {"start", "success", "failed", "stop", "approved", "denied"};
+    const char *events[] = {"start", "success", "failed", "stop", "approved", "denied", "auto_read"};
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 2 && count != 3) ||
         (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 16)) ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 5)
+        napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 6)
         return Text(env, "参数错误");
     return Text(env, Audit(Job{dir, "", "", tool}, events[event]) ? "" : "工具日志不可用");
 }

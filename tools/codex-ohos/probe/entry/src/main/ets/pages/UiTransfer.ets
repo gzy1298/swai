@@ -4,6 +4,7 @@ import { abilityAccessCtrl, common, wantAgent } from '@kit.AbilityKit'
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { BusinessError } from '@kit.BasicServicesKit'
+import probe from 'libswaiprobe.so'
 import uiHost from 'libswaiui.so'
 
 // One in-flight start/stop per ability. A late grant after cancellation must
@@ -17,13 +18,17 @@ export class UiTransfer {
   private retried: boolean = false
   private watchdog: number = -1
 
-  constructor(context: common.UIAbilityContext) {
+  private readonly terminal: boolean
+
+  constructor(context: common.UIAbilityContext, terminal: boolean = false) {
+    this.terminal = terminal
     this.context = context
   }
 
   static shutdown(): void {
     if (UiTransfer.current) {
-      uiHost.stop()
+      if (UiTransfer.current.terminal) probe.term('stop', '', '')
+      else uiHost.stop()
       UiTransfer.current.release()
     }
   }
@@ -38,14 +43,14 @@ export class UiTransfer {
       if (!await notificationManager.isSupportTemplate('downloadTemplate') || this.cancelled) return
       const template: notificationManager.NotificationTemplate = {
         name: 'downloadTemplate', data: {
-          title: 'Swai 模拟下载保活', fileName: '本机 UI 任务进行中', progressValue: 98 + Math.floor(Date.now() / 10000) % 2
+          title: 'Swai 模拟下载保活', fileName: '本机任务进行中', progressValue: 98 + Math.floor(Date.now() / 10000) % 2
         }
       }
       const request: notificationManager.NotificationRequest = {
         id: id, notificationSlotType: notificationManager.SlotType.LIVE_VIEW, template: template,
         content: {
           notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
-          systemLiveView: { typeCode: 8, title: 'Swai 模拟下载保活', text: '本机 UI 操作结束即释放' }
+          systemLiveView: { typeCode: 8, title: 'Swai 模拟下载保活', text: '本机任务结束即释放' }
         }
       }
       await notificationManager.publish(request)
@@ -119,14 +124,15 @@ export class UiTransfer {
       this.watchdog = setTimeout(() => {
         if (!this.active || this.stopping) return
         uiHost.mark(22)
-        uiHost.stop()
+        if (this.terminal) probe.term('stop', '', '')
+        else uiHost.stop()
         this.release()
       }, 337000)
       return ''
     } catch (err) {
       uiHost.mark(19)
       if (this.active) this.release()
-      return phase + '申请失败，系统错误码 ' + (err as BusinessError).code + '。未执行 UI 操作。'
+      return phase + '申请失败，系统错误码 ' + (err as BusinessError).code + '。未执行本机操作。'
     } finally {
       if (!this.active && UiTransfer.current === this) UiTransfer.current = undefined
     }

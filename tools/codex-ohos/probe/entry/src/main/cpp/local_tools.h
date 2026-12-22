@@ -130,8 +130,42 @@ void Emit(const std::string &piece)
     std::lock_guard<std::mutex> guard(termLock);
     if(pending.size()<65536) pending+=piece;
 }
-void Terminal(std::string root,std::string script)
+// Recheck the complete script at the native boundary. An unattended start
+// must never reach a write, even if the page misclassifies a command.
+bool AllowedScript(const std::string &script, bool mayWrite)
 {
+    std::istringstream lines(script);
+    std::string line;
+    unsigned steps=0, writes=0;
+    while(std::getline(lines,line)) {
+        if(line.empty() || ++steps>12) return false;
+        for(unsigned char c:line) if(c<32 || c==127) return false;
+        const auto i=line.find(' ');
+        const auto op=line.substr(0,i);
+        const auto arg=i==std::string::npos?"":line.substr(i+1);
+        if(op=="echo" || line=="pwd" || line=="ls" || line=="ls .") continue;
+        if(op=="sleep") {
+            if(arg.empty() || arg.size()>2 || arg.find_first_not_of("0123456789")!=std::string::npos ||
+               atoi(arg.c_str())<1 || atoi(arg.c_str())>20) return false;
+            continue;
+        }
+        if(op=="mkdir" || op=="touch" || op=="write") {
+            if(!mayWrite || ++writes>1) return false;
+        } else if(op!="ls" && op!="cat") return false;
+        const auto split=arg.find(' ');
+        if(op=="write" && (split==std::string::npos || split+1==arg.size())) return false;
+        const auto path=op=="write"?arg.substr(0,split):arg;
+        if(path.empty() || path.back()=='/' || path.size()>1024 ||
+           path.find_first_of("<>;&|`$\"'")!=std::string::npos) return false;
+        std::istringstream parts(path);
+        std::string name;
+        while(std::getline(parts,name,'/')) if(!SafeName(name)) return false;
+    }
+    return steps!=0 && (mayWrite ? writes==1 : writes==0);
+}
+void Terminal(std::string home,std::string script)
+{
+    const auto root=home+"/workspace";
     std::istringstream lines(script);
     std::string line;
     int steps=0;
@@ -142,6 +176,13 @@ void Terminal(std::string root,std::string script)
         const size_t i=line.find(' ');
         const auto op=line.substr(0,i);
         const auto arg=i==std::string::npos?"":line.substr(i+1);
+        // op is allowlisted. Never log arguments, paths, file names or output.
+        if(!Audit(Job{home,"","",15},op.c_str())) {
+            Emit("终端日志不可用，未继续执行\n");
+            failed=true;
+            break;
+        }
+        if(halted) break;
         std::string result;
         if(op=="pwd" && arg.empty()) result="ok:"+root;
         else if(op=="echo") result="ok:"+arg;
@@ -181,11 +222,12 @@ napi_value Term(napi_env env,napi_callback_info info)
         chunk.swap(pending);
         return Text(env,(active?"run:":"end:")+chunk);
     }
-    if(active || op!="start" || dir.empty() || dir[0]!='/' || script.empty()) return Text(env,"终端忙或参数无效");
+    if(active || (op!="start" && op!="startWrite") || dir.empty() || dir[0]!='/' || script.empty()) return Text(env,"终端忙或参数无效");
+    if(!AllowedScript(script,op=="startWrite")) return Text(env,"命令或审批范围不符，整次未执行");
     pending.clear();
     active=true;
     halted=false;
-    try { std::thread(Terminal,dir+"/workspace",script).detach(); }
+    try { std::thread(Terminal,dir,script).detach(); }
     catch(...) { active=false; return Text(env,"无法启动终端线程"); }
     return Text(env,"");
 }

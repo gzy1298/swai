@@ -7,6 +7,7 @@ import webview from '@ohos.web.webview'
 import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
+import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
 import { UiTransfer } from './UiTransfer'
 import uiHost from 'libswaiui.so'
@@ -66,6 +67,10 @@ function locateUi(value: string, bundle: string, label: string): string {
   return points[0]
 }
 
+interface TerminalRequest {
+  script: string
+}
+
 interface UiRequest {
   action: string
   x: number
@@ -79,7 +84,7 @@ interface UiRequest {
 @Component
 struct Index {
   @State status: string = '已登录可直接发送。首次使用请展开登录与诊断。'
-  @State message: string = '你好，请用中文简短介绍自己。'
+  @State message: string = ''
   @State diagnostics: boolean = false
   @State action: number = -1
   @State coreReady: boolean = false
@@ -168,7 +173,7 @@ struct Index {
     })
   }
 
-  private approveTool(calendar: boolean, payload: string): void {
+  private approveTool(calendar: boolean, payload: string, automatic: boolean = false): void {
     clearInterval(this.timer)
     this.timer = -1
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -203,15 +208,17 @@ struct Index {
     const name = calendar ? (create ? '创建一条日程' : '查询日程') :
       (create ? '新建一个文件' : a.action === 'list' ? '列目录' : '只读文本')
     this.status = '等待批准 · ' + name
+    const unattended = automatic && !calendar && !external && !create
     const run = async (): Promise<void> => {
       if (ticket !== this.generation || this.action === 13) return
       this.action = 13
-      if (!this.logTool(4)) {
+      if (!this.logTool(unattended ? 6 : 4)) {
         this.finish('审批记录失败，未执行')
         return
       }
       this.writing = create
       this.status = '正在执行 · ' + name
+      this.pageScroll.scrollEdge(Edge.Top)
       const alive = (): boolean => ticket === this.generation
       try {
         const result = calendar ? await calendarTask(ctx, a, alive) :
@@ -220,6 +227,10 @@ struct Index {
       } catch (err) {
         if (alive()) this.completeTool(name + '失败 · ' + (err as BusinessError).code)
       }
+    }
+    if (unattended) {
+      run()
+      return
     }
     this.getUIContext().showAlertDialog({
       title: name + '？', message: detail, autoCancel: false,
@@ -232,56 +243,68 @@ struct Index {
     })
   }
 
-  private confirmCommand(): void {
-    if (this.action >= 0) return
-    const script = this.command.trim()
-    if (!script || script.split('\n').length > 12 || /[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(script)) {
-      this.status = '请输入 1 到 12 行普通命令'
+  private acceptTerminal(payload: string): void {
+    clearInterval(this.timer)
+    this.timer = -1
+    let script = ''
+    try {
+      const request = JSON.parse(payload) as TerminalRequest
+      script = request.script
+    } catch {
+      this.finish('终端请求解析失败，未执行')
       return
     }
-    const lines = script.split('\n')
-    if (lines.some((line: string) => !!line && !/^(pwd|echo|ls|cat|sleep|mkdir|write|touch)( |$)/.test(line))) {
-      this.status = '命令不在允许列表内，整次未执行'
-      return
-    }
-    const writes = lines.some((line: string) => /^(mkdir|touch|write)( |$)/.test(line))
-    if (lines.filter((line: string) => /^(mkdir|touch|write)( |$)/.test(line)).length > 1) {
-      this.status = '一次只批准一项写入'
-      return
-    }
+    this.confirmCommand(script, true)
+  }
+
+  private confirmCommand(raw: string, automatic: boolean): void {
+    if (automatic ? this.action !== 3 : this.action >= 0) return
     this.toolId = 15
     if (!this.logTool(0)) {
-      this.finish('终端日志不可用')
+      this.finish('终端日志不可用，未执行')
       return
     }
     this.action = 15
     const ticket = ++this.generation
+    const plan = commandPlan(raw)
+    if (plan.error) {
+      this.completeTool(plan.error)
+      return
+    }
+    const script = plan.script
+    const writes = plan.writes
+    if (automatic && !writes) {
+      this.runCommand(script, ticket, false, true)
+      return
+    }
+    this.status = '等待本次终端审批'
     this.getUIContext().showAlertDialog({
-      title: writes ? '批准沙箱新建？' : '在沙箱运行？',
+      title: writes ? '批准工作区新建？' : '在沙箱运行？',
       message: '仅 workspace，不联网，不覆盖。\n' + script,
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => {
         if (ticket !== this.generation) return
         this.logTool(5)
-        this.finish('已拒绝命令')
+        this.finish('已拒绝，整次未执行')
       } },
-      secondaryButton: { value: '仅此次', action: () => { this.runCommand(script, ticket, writes) } }
+      secondaryButton: { value: '仅此次', action: () => { this.runCommand(script, ticket, writes, false) } }
     })
   }
 
-  private async runCommand(script: string, ticket: number, writes: boolean): Promise<void> {
+  private async runCommand(script: string, ticket: number, writes: boolean, unattended: boolean): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
     if (this.generation !== ticket) return
-    if (!ctx || !this.logTool(4)) {
+    if (!ctx || !this.logTool(unattended ? 6 : 4)) {
       this.finish('终端审批记录失败')
       return
     }
     this.status = '正在准备工作区…'
+    this.pageScroll.scrollEdge(Edge.Top)
     try {
       const root = ctx.filesDir + '/workspace'
       if (!await fs.access(root)) await fs.mkdir(root)
       if (ticket !== this.generation) return
-      const transfer = new UiTransfer(ctx)
+      const transfer = new UiTransfer(ctx, true)
       this.transfer = transfer
       const failure = await transfer.start(this.keepMode)
       if (ticket !== this.generation) {
@@ -293,15 +316,16 @@ struct Index {
         return
       }
       this.writing = writes
-      const err: string = probe.term('start', ctx.filesDir, script)
+      const err: string = probe.term(writes ? 'startWrite' : 'start', ctx.filesDir, script)
       if (err) {
         this.completeTool(err)
         return
       }
-      this.status = '工作区终端 · 正在运行\n'
+      const heading = '工作区终端 · ' + (unattended ? '自动只读' : '已批准') + '\n'
+      this.status = heading + '正在运行…'
       this.pageScroll.scrollEdge(Edge.Top)
       const deadline = Date.now() + 270000
-      let output = ''
+      let output = heading
       this.timer = setInterval(() => {
         if (ticket !== this.generation) return
         const chunk: string = probe.term('poll', '', '')
@@ -771,7 +795,7 @@ struct Index {
     this.requestedDigit = ''
     clearTimeout(this.parseTimer)
     this.parseTimer = -1
-    if (this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
+    if (this.action === 3 || this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
     clearInterval(this.timer)
     this.timer = -1
     this.code = ''
@@ -809,12 +833,13 @@ struct Index {
     const bundle = this.target
     const digit = this.uiPrompt.trim().match(/^(?:请)?点(?:击|一下)?\s*(?:数字)?\s*([0-9])[。！!]?$/)
     const text = kind === 5 ? '目标应用包名：' + bundle + '\n仅操作此应用。用户指令：' + this.uiPrompt.trim() :
-      kind === 3 ? this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
+      kind === 3 ? (this.useFolder ? '当前 files 指向用户授权目录，terminal 仅限沙箱工作区。\n' : '') +
+        this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
     if (!text || this.action >= 0) return
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
       message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
-        kind === 3 ? text : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
+        kind === 3 ? text + '\n可自动执行沙箱只读命令。新建或访问授权目录需另行批准。输出仅在本机显示。' : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
@@ -885,6 +910,7 @@ struct Index {
       return
     }
     this.action = kind === 6 ? 11 : kind === 7 ? 12 : kind
+    if (kind === 3) this.pageScroll.scrollEdge(Edge.Top)
     this.status = kind >= 3 ? '正在等待 Codex 回复…' : kind === 0 ? '正在加载 Codex…' : (kind === 1 ? '正在验证 HTTPS…' : '正在请求官方设备码…')
     this.timer = setInterval(() => {
       if (this.action === 2 && this.code.length === 0) {
@@ -896,7 +922,11 @@ struct Index {
       }
       const result: string = probe.poll()
       if (this.action === 5 && result) uiHost.mark(result.startsWith('模型请求超时') ? 15 : 16)
-      if (this.action === 11 && result.startsWith('calendar:')) {
+      if (this.action === 3 && result.startsWith('terminal:')) {
+        this.acceptTerminal(result.slice(9))
+      } else if (this.action === 3 && result.startsWith('files:')) {
+        this.approveTool(false, result.slice(6), true)
+      } else if (this.action === 11 && result.startsWith('calendar:')) {
         this.approveTool(true, result.slice(9))
       } else if (this.action === 12 && result.startsWith('files:')) {
         this.approveTool(false, result.slice(6))
@@ -913,6 +943,7 @@ struct Index {
   }
 
   private stop(): void {
+    const partial = this.action === 15 && this.status.startsWith('工作区终端') ? this.status + '\n' : ''
     const warning = this.writing ? '。已提交的写入无法撤回，请核对结果' : ''
     if (this.toolId) this.logTool(3)
     if (this.action === 15) probe.term('stop', '', '')
@@ -921,7 +952,7 @@ struct Index {
       uiHost.stop()
     }
     probe.stop()
-    this.finish('已请求停止' + warning)
+    this.finish(partial + '已请求停止' + warning)
   }
 
   aboutToDisappear(): void {
@@ -944,7 +975,7 @@ struct Index {
           Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())
         }
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
-        Text('官方订阅推理 · 日历和文件结果仅在本机显示')
+        Text('直接说需求 · 沙箱只读自动执行，写入前审批')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
         if (this.status.startsWith('设备码 POST') && this.pageCheck.length > 0) {
           Text(this.pageCheck).fontSize(14).lineHeight(20).fontColor('#465E6B')
@@ -976,9 +1007,11 @@ struct Index {
         if (this.code.length > 0) {
           Text(this.code).fontSize(18).fontWeight(FontWeight.Bold).lineHeight(28).fontColor('#152B39')
         }
-        TextArea({ text: this.message, placeholder: '输入一句话' }).maxLength(1000)
+        TextArea({ text: this.message, placeholder: '例如：显示工作区路径，等两秒，再列出文件' }).maxLength(1000)
           .height(90).fontSize(16).backgroundColor('#FFFFFF').enabled(this.action < 0)
           .onChange((value: string) => { this.message = value })
+        Text('终端 · 沙箱 workspace  /  文件 · ' + (this.useFolder ? '已授权目录' : '沙箱 workspace'))
+          .fontSize(13).fontColor('#465E6B')
         Button('发送消息').width('100%').height(48).enabled(this.action < 0 && this.message.trim().length > 0)
           .backgroundColor('#176857').onClick(() => this.confirmTurn(3))
         Button(this.toolsOpen ? '收起日历、文件和终端' : '日历 · 文件 · 工作区终端')
@@ -1013,7 +1046,7 @@ struct Index {
           Text('与 UI 共用任务保活 · ' + (this.keepMode === 'location' ? '模拟定位（需定位授权）' :
             this.keepMode === 'off' ? '关闭' : '模拟下载')).fontSize(14)
           Button('本机后台运行').backgroundColor('#176857').enabled(this.action < 0)
-            .onClick(() => this.confirmCommand())
+            .onClick(() => this.confirmCommand(this.command, false))
         }
         Button('请 Codex 列出应用下载目录').width('100%').height(48).enabled(this.action < 0)
           .backgroundColor('#143B55').onClick(() => this.confirmTurn(4))
