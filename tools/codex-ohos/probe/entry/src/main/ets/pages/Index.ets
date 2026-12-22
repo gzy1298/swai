@@ -7,6 +7,7 @@ import webview from '@ohos.web.webview'
 import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
+import { ToolLoop, sensitive } from './ToolLoop'
 import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
 import { UiTransfer } from './UiTransfer'
@@ -126,15 +127,75 @@ struct Index {
   private toolId: number = 0
   private writing: boolean = false
 
+  private loop: ToolLoop = new ToolLoop()
+  @State toolOutput: string = ''
+  private loopTimer: number = -1
+
+  private async dispatchStep(payload: string): Promise<void> {
+    clearInterval(this.timer)
+    this.timer = -1
+    const ticket = this.generation
+    try {
+      const step = this.loop.accept(payload)
+      if (!this.transfer) {
+        const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+        if (!ctx) throw new Error('context')
+        const transfer = new UiTransfer(ctx, true)
+        this.transfer = transfer
+        this.status = '正在准备后台任务…'
+        const failure = await transfer.start(this.keepMode)
+        if (ticket !== this.generation) {
+          transfer.release()
+          return
+        }
+        if (failure) {
+          this.finish(failure)
+          return
+        }
+      }
+      if (ticket !== this.generation) return
+      if (step.name === 'terminal') this.acceptTerminal(step.args)
+      else this.approveTool(false, step.args, true)
+    } catch {
+      if (ticket === this.generation) this.finish('请求无效、重复或含敏感字段，已停止')
+    }
+  }
+
+  private continueStep(stdout: string, stderr: string, code: number): void {
+    const step = this.loop.current
+    const blocked = sensitive(stdout) || sensitive(stderr)
+    if (!step || blocked) {
+      this.finish('结果含敏感字段或调用已失效，未发送')
+      return
+    }
+    this.toolOutput = (this.toolOutput + '第 ' + (this.loop.steps.length + 1) + ' 步 · ' + step.name +
+      ' · 退出码 ' + code + '\n' + stdout + (stderr ? '\n错误 · ' + stderr : '') + '\n').slice(-16000)
+    const packet = this.loop.record(stdout, stderr, code)
+    if (!packet) {
+      this.finish('已到任务时限，未继续发送')
+      return
+    }
+    this.writing = false
+    clearInterval(this.timer)
+    this.timer = -1
+    this.action = -1
+    this.start(8, packet)
+  }
+
   private logTool(event: number): boolean {
     const ctx = this.getUIContext().getHostContext()
     return !!ctx && !probe.auditFiles(ctx.filesDir, event, this.toolId)
   }
 
-  private completeTool(result: string): void {
+  private completeTool(result: string, out: string = '', err: string = '', exit: number = -1): void {
     const ok = result.startsWith('ok:')
     const logged = this.logTool(ok ? 1 : 2)
     this.toolId = 0
+    if (this.loop.current && logged) {
+      if (exit >= 0) this.continueStep(out, err, exit)
+      else this.continueStep(ok ? result.slice(3) : '', ok ? '' : result, ok ? 0 : 1)
+      return
+    }
     this.finish((ok ? result.slice(3) : result) + (logged ? '' : '\n结束日志写入失败'))
   }
 
@@ -195,18 +256,33 @@ struct Index {
       this.finish('本机工具请求解析失败')
       return
     }
-    const create = a.action === 'create'
+    const replace = a.action === 'overwrite'
+    const remove = a.action === 'delete'
+    const intent = this.loop.current ? this.loop.goal : this.toolPrompt
+    if ((remove && !/(删除|移除|移到回收|delete|remove)/i.test(intent)) ||
+      (replace && !/(覆盖|替换|改写|重写|overwrite|replace)/i.test(intent))) {
+      this.finish('未明确要求删除或覆盖，未执行')
+      return
+    }
+    if ((replace || remove) && this.loop.destructive) {
+      this.finish('每个任务只能删除或覆盖一个文件')
+      return
+    }
+    const create = a.action === 'create' || replace || remove
     const debug = external && this.debugRead && this.folder.persisted && a.action === 'read'
-    this.toolId = calendar ? (create ? 10 : 9) : (create ? 13 : a.action === 'read' ? 12 : 11)
+    this.toolId = calendar ? (create ? 10 : 9) : (remove ? 18 : replace ? 17 : create ? 13 : a.action === 'read' ? 12 : 11)
     if (!this.logTool(0)) {
       this.finish('日志不可用，未执行')
       return
     }
     const detail = calendar ? '系统默认日历 · 应用可见日程 · 本地时间\n' + (create ? a.title + '\n' : '') + a.start + ' — ' + a.end :
-      this.folder.root(ctx, external) + '/' + a.path + (create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '') +
+      this.folder.root(ctx, external) + '/' + a.path + ((remove || replace) ? '\n原始请求：' + intent : '') +
+      (remove ? '\n仅移入同级隐藏备份目录，不永久清除。' : replace ? '\n原件移入同级备份，替换为以下内容\n' + a.content :
+        create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '') +
+      (this.loop.current ? '\n本次任务将把截断的结果发回 Codex。' : '') +
       (debug ? '\n若直接读取失败，允许通过已连接的本机无线调试只读此文件。' : '')
     const name = calendar ? (create ? '创建一条日程' : '查询日程') :
-      (create ? '新建一个文件' : a.action === 'list' ? '列目录' : '只读文本')
+      (remove ? '删除单个文件并备份' : replace ? '覆盖单个文件并备份' : create ? '新建一个文件' : a.action === 'list' ? '列目录' : '只读文本')
     this.status = '等待批准 · ' + name
     const unattended = automatic && !calendar && !external && !create
     const run = async (): Promise<void> => {
@@ -216,6 +292,7 @@ struct Index {
         this.finish('审批记录失败，未执行')
         return
       }
+      if (remove || replace) this.loop.destructive = true
       this.writing = create
       this.status = '正在执行 · ' + name
       this.pageScroll.scrollEdge(Edge.Top)
@@ -239,7 +316,7 @@ struct Index {
         this.logTool(5)
         this.finish('已拒绝，未执行')
       } },
-      secondaryButton: { value: create ? '仅此次写入' : '仅此次读取', action: () => { run() } }
+      secondaryButton: { value: remove ? '仅删除这一项' : replace ? '仅覆盖这一项' : create ? '仅此次写入' : '仅此次读取', action: () => { run() } }
     })
   }
 
@@ -304,9 +381,10 @@ struct Index {
       const root = ctx.filesDir + '/workspace'
       if (!await fs.access(root)) await fs.mkdir(root)
       if (ticket !== this.generation) return
-      const transfer = new UiTransfer(ctx, true)
+      const transfer = this.transfer ?? new UiTransfer(ctx, true)
+      const acquired = !!this.transfer
       this.transfer = transfer
-      const failure = await transfer.start(this.keepMode)
+      const failure = acquired ? '' : await transfer.start(this.keepMode)
       if (ticket !== this.generation) {
         transfer.release()
         return
@@ -325,17 +403,20 @@ struct Index {
       this.status = heading + '正在运行…'
       this.pageScroll.scrollEdge(Edge.Top)
       const deadline = Date.now() + 270000
-      let output = heading
+      let output = ''
       this.timer = setInterval(() => {
         if (ticket !== this.generation) return
         const chunk: string = probe.term('poll', '', '')
-        output = (output + chunk.slice(4)).slice(-65536)
-        if (chunk.startsWith('end:')) {
-          this.completeTool((output.endsWith('执行结束\n') ? 'ok:' : '') + output)
+        const split = chunk.indexOf(':')
+        output = (output + chunk.slice(split + 1)).slice(-65536)
+        if (!chunk.startsWith('run:')) {
+          const exit = Number(chunk.slice(0, split))
+          const error: string = exit === 124 ? '单条命令超时' : probe.term('error', '', '')
+          this.completeTool((exit === 0 ? 'ok:' : '') + heading + output + error + '\n退出码 ' + exit, output, error, exit)
         } else if (Date.now() > deadline) {
           probe.term('stop', '', '')
-          this.completeTool(output + '终端超时，已请求停止')
-        } else if (chunk.length > 4) this.status = output
+          this.completeTool(output + '终端超时，已请求停止', output, '终端总超时', 124)
+        } else if (chunk.length > 4) this.status = heading + output
       }, 120)
     } catch (err) {
       if (ticket === this.generation) this.completeTool('终端启动失败 · ' + (err as BusinessError).code)
@@ -786,6 +867,9 @@ struct Index {
   }
 
   private finish(message: string): void {
+    clearTimeout(this.loopTimer)
+    this.loopTimer = -1
+    this.loop = new ToolLoop()
     this.toolId = 0
     this.writing = false
     this.releaseTransfer()
@@ -839,7 +923,7 @@ struct Index {
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
       message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
-        kind === 3 ? text + '\n可自动执行沙箱只读命令。新建或访问授权目录需另行批准。输出仅在本机显示。' : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
+        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。勿操作敏感数据。写入、删除及授权目录逐次审批。' : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
@@ -904,12 +988,24 @@ struct Index {
     }
     if (kind === 0) this.tlsReady = false
     if (kind !== 2) this.pageCheck = ''
+    if (kind === 3) {
+      if (sensitive(text)) {
+        this.finish('检测到敏感字段，未发送')
+        return
+      }
+      this.toolOutput = ''
+      this.loop.begin(text)
+      this.loopTimer = setTimeout(() => {
+        this.stop()
+        this.status = '任务达到 5 分钟，已请求停止'
+      }, 300000)
+    }
     const error: string = probe.start(context.filesDir, kind, ca, text)
     if (error.length > 0) {
       this.finish(error)
       return
     }
-    this.action = kind === 6 ? 11 : kind === 7 ? 12 : kind
+    this.action = kind === 8 ? 3 : kind === 6 ? 11 : kind === 7 ? 12 : kind
     if (kind === 3) this.pageScroll.scrollEdge(Edge.Top)
     this.status = kind >= 3 ? '正在等待 Codex 回复…' : kind === 0 ? '正在加载 Codex…' : (kind === 1 ? '正在验证 HTTPS…' : '正在请求官方设备码…')
     this.timer = setInterval(() => {
@@ -922,10 +1018,8 @@ struct Index {
       }
       const result: string = probe.poll()
       if (this.action === 5 && result) uiHost.mark(result.startsWith('模型请求超时') ? 15 : 16)
-      if (this.action === 3 && result.startsWith('terminal:')) {
-        this.acceptTerminal(result.slice(9))
-      } else if (this.action === 3 && result.startsWith('files:')) {
-        this.approveTool(false, result.slice(6), true)
+      if (this.action === 3 && result.startsWith('step:')) {
+        this.dispatchStep(result.slice(5))
       } else if (this.action === 11 && result.startsWith('calendar:')) {
         this.approveTool(true, result.slice(9))
       } else if (this.action === 12 && result.startsWith('files:')) {
@@ -975,13 +1069,16 @@ struct Index {
           Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())
         }
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
-        Text('直接说需求 · 沙箱只读自动执行，写入前审批')
+        Text('最多 8 步 · 结果回传 Codex，写入前审批')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
         if (this.status.startsWith('设备码 POST') && this.pageCheck.length > 0) {
           Text(this.pageCheck).fontSize(14).lineHeight(20).fontColor('#465E6B')
         }
         Text(this.status).fontSize(16).lineHeight(24).fontColor('#143B35').padding(16).width('100%')
           .backgroundColor('#E1F2EA').borderRadius(16)
+        if (this.toolOutput) {
+          Text(this.toolOutput).fontSize(14).width('100%').fontColor('#294756')
+        }
         if (this.preview.length > 0) {
           Image(this.preview).width('100%').height(400).objectFit(ImageFit.Contain)
             .onComplete(() => {

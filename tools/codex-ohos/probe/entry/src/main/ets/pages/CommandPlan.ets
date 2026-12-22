@@ -14,7 +14,12 @@ export function commandPlan(raw: string): CommandPlan {
   const lines = script.split('\n')
   if (!script || lines.length > 12) return invalid
   let writes = false
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const parts = rawLine.startsWith('write ') ? [rawLine] : rawLine.split('|')
+    const line = parts[0].trimEnd()
+    if (parts.length > 7 || (parts.length > 1 && !/^(ls|echo|cat)( |$)/.test(line))) return invalid
+    if (parts.slice(1).some((f: string) =>
+      !/^(?:head [1-9][0-9]{0,2}|tail [1-9][0-9]{0,2}|grep [^|]+|wc -l|sort|uniq)$/.test(f.trim()))) return invalid
     const i = line.indexOf(' ')
     const op = i < 0 ? line : line.slice(0, i)
     const arg = i < 0 ? '' : line.slice(i + 1)

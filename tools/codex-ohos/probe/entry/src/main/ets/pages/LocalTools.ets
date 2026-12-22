@@ -49,12 +49,12 @@ export function validateTool(calendar: boolean, a: ToolArgs): string {
     if (a.action === 'create' && (!a.title.trim() || a.title.length > 120 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(a.title))) return '日程标题无效'
     return ''
   }
-  if (!['list','read','create'].includes(a.action)) return '仅允许列目录、读文本或新建单个文件'
+  if (!['list','read','create','overwrite','delete'].includes(a.action)) return '不支持的文件操作'
   if (!a.path && a.action !== 'list') return '请指定单个相对文件名'
   if (a.path && (a.path.length > 512 || /[\\*?\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(a.path) ||
     a.path.split('/').some((part: string) => !part || part.startsWith('.') || part.trim() !== part) ||
     /auth\.json|credential|token|id_rsa|id_ed25519|\.pem|\.p12|\.key|password|cookie|secret/i.test(a.path))) return '路径越界或文件名受限'
-  if ((a.action !== 'create' && a.content) || a.content.length > 1600 || /[\x00\u202a-\u202e\u2066-\u2069]/.test(a.content)) return '文件内容无效或过长'
+  if ((a.action !== 'create' && a.action !== 'overwrite' && a.content) || a.content.length > 1600 || /[\x00\u202a-\u202e\u2066-\u2069]/.test(a.content)) return '文件内容无效或过长'
   return ''
 }
 
@@ -175,7 +175,7 @@ export class Folder {
     if (external && !await this.enable()) return '授权已失效，请解除关联并重新选择'
     if (!alive()) return '已停止'
     const res = await taskpool.execute(fileTask, root, a.path, a.action, a.content) as string
-    if (res.startsWith('ok:')) return 'ok:' + (a.path || root) + '\n' + (res.slice(3) || '空文件')
+    if (res.startsWith('ok:')) return 'ok:' + (a.path || '当前目录') + '\n' + (res.slice(3) || '空文件')
     if (debug && external && this.persisted && a.action === 'read' &&
       /^err:文件系统错误 (1|13|95)$/.test(res) && await this.enable() && alive()) {
       if (probe.auditFiles(ctx.filesDir, 0, 16)) return '无法记录调试读取'

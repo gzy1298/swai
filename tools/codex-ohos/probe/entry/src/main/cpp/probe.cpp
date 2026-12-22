@@ -41,8 +41,8 @@ bool Audit(const Job &job, const char *event)
     int fd = open((job.home + "/probe.log").c_str(),
                   O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return false;
-    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "calendar_request", "file_request", "files", "calendar.query", "calendar.create", "files.list", "files.read", "files.create", "folder", "terminal", "files.debug_read"};
-    std::string line = std::to_string(time(nullptr)) + " " + names[job.action] + " " + event + "\n";
+    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "calendar_request", "file_request", "files", "calendar.query", "calendar.create", "files.list", "files.read", "files.create", "folder", "terminal", "files.debug_read","files.overwrite","files.delete","translate"};
+    std::string line = std::to_string(time(nullptr)) + " " + names[job.action==8 && job.input.size() ? 3 : job.action==9 && job.input.size() ? 19 : job.action] + " " + event + "\n";
     bool ok = write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
     return close(fd) == 0 && ok;
 }
@@ -118,24 +118,25 @@ napi_value Start(napi_env env, napi_callback_info info)
 {
     size_t count = 4, len = 0;
     napi_value args[4];
-    char dir[1024]{}, ca[1024]{}, input[4097]{};
+    char dir[1024]{}, ca[1024]{};
+    std::vector<char> input(196609);
     int32_t action = -1;
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 7 ||
+        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 9 ||
         napi_get_value_string_utf8(env, args[2], ca, sizeof(ca), &len) != napi_ok ||
         len >= sizeof(ca)-1 ||
-        napi_get_value_string_utf8(env, args[3], nullptr, 0, &len) != napi_ok || len >= sizeof(input) ||
-        napi_get_value_string_utf8(env, args[3], input, sizeof(input), &len) != napi_ok ||
-        std::string(input).size() != len) return Text(env, "参数错误");
+        napi_get_value_string_utf8(env, args[3], nullptr, 0, &len) != napi_ok || len >= input.size() ||
+        napi_get_value_string_utf8(env, args[3], input.data(), input.size(), &len) != napi_ok ||
+        std::string(input.data()).size() != len) return Text(env, "参数错误");
     std::lock_guard<std::mutex> lock(guard);
     if (busy) return Text(env, "上一项操作仍在结束");
     busy = true;
     cancelled = false;
     status.clear();
     prompt.clear();
-    auto *job = new Job{dir, ca, input, action};
+    auto *job = new Job{dir, ca, input.data(), action};
     pthread_attr_t attr;
     pthread_t thread;
     int rc = pthread_attr_init(&attr);
@@ -183,7 +184,7 @@ napi_value AuditFiles(napi_env env, napi_callback_info info)
     char dir[1024]{};
     const char *events[] = {"start", "success", "failed", "stop", "approved", "denied", "auto_read"};
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 2 && count != 3) ||
-        (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 16)) ||
+        (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 18)) ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
         napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 6)

@@ -102,9 +102,9 @@ async fn run(
             std::process::id()
         ));
     }
-    if matches!(action, 3..=7) {
+    if matches!(action, 3..=9) {
         use codex_core::swai_turn::{Outcome, run};
-        return Ok(match run(home, message, action).await {
+        return Ok(match run(home, message, action, |line| publish(update,line)).await {
             Ok(Outcome::Native(request)) => request,
             Ok(Outcome::Ui(payload)) => format!("ui:{payload}"),
             Ok(Outcome::ListDownloads) => "files:list_download".into(),

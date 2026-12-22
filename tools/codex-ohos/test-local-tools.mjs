@@ -42,7 +42,7 @@ const read={action:'read',path:'test.txt',content:''}
 assert.equal(validateTool(false,read),'')
 for (const path of ['../x','dir/../file','/a','dir//x','auth.json','.codex/x','a\\b','*.log','token.txt'])
   assert.ok(validateTool(false,{...read,path}))
-assert.ok(validateTool(false,{...read,action:'delete'}))
+assert.ok(validateTool(false,{...read,action:'delete',path:'*.txt'}))
 assert.equal(validateTool(false,{...read,action:'create',content:'中文'}),'')
 const first=new Folder()
 await first.choose({},live)
