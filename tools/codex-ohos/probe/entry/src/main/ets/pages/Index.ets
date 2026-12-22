@@ -30,7 +30,7 @@ struct Index {
   @State detail: string = '正在准备 DSH…'
   private controller: webview.WebviewController = new webview.WebviewController()
   private browserTimer: number = -1
-  private opened: boolean = false
+  private localOrigin: string = ''
 
   private async launch(): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
@@ -48,13 +48,13 @@ struct Index {
         if (!page && Date.now() < until) return
         clearInterval(this.browserTimer)
         this.browserTimer = -1
-        if (!page.startsWith('http://127.0.0.1:38927/')) {
-          this.detail = page ? 'DSH 引擎未能启动' : '等待 DSH 启动超时'
+        if (!page.startsWith('http://127.0.0.1:')) {
+          this.detail = page.startsWith('DSH ') ? page : '等待 DSH 启动超时'
           return
         }
         this.detail = '正在打开 DSH…'
         try {
-          this.opened = true
+          this.localOrigin = page.slice(0, page.indexOf('/', 'http://127.0.0.1:'.length) + 1)
           this.controller.loadUrl(page)
         } catch {
           this.detail = '无法打开 DSH 本地界面'
@@ -291,10 +291,10 @@ struct Index {
             .onLoadIntercept((event) => {
               if (!event || !event.data.isMainFrame()) return false
               const target = event.data.getRequestUrl()
-              return target !== 'about:blank' && !target.startsWith('http://127.0.0.1:38927/')
+              return target !== 'about:blank' && (!this.localOrigin || !target.startsWith(this.localOrigin))
             })
             .onPageEnd((event) => {
-              if (this.opened && event && event.url.startsWith('http://127.0.0.1:38927/')) {
+              if (this.localOrigin.length > 0 && event && event.url.startsWith(this.localOrigin)) {
                 this.ready = true
               }
             })

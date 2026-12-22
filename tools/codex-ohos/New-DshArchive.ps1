@@ -19,7 +19,7 @@ async function openBrowser(url, signal) {
   signal?.throwIfAborted();
   const { writeSync } = await import('node:fs');
   const fd = Number(process.env.SWAI_BROWSER_FD);
-  if (!Number.isInteger(fd) || fd < 3 || !url.startsWith('http://127.0.0.1:38927/')) {
+  if (!Number.isInteger(fd) || fd < 3 || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\//.test(url)) {
     throw new Error('Local browser unavailable');
   }
   const entry = Buffer.from(url);

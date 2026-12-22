@@ -5,12 +5,14 @@
 #include <cstring>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <hilog/log.h>
 
 namespace {
 // The JS UI thread is the only caller. Never restart node::Start in one process.
 int browser[2] = {-1, -1};
 bool launched = false;
 bool opened = false;
+std::string category;
 
 napi_value Text(napi_env env, const char* value)
 {
@@ -50,17 +52,34 @@ napi_value Open(napi_env env, napi_callback_info)
     if (!launched || opened) return Text(env, "");
     char page[2049]{};
     ssize_t n = recv(browser[0], page, sizeof(page), MSG_DONTWAIT);
+    if (n > 0 && n < sizeof(page) && page[0] == '!') {
+        for (const char* label : {"EADDRINUSE","EACCES","EPERM","MODULE_NOT_FOUND","ERR_DLOPEN_FAILED",
+                                  "ENOENT","SyntaxError","TypeError","ReferenceError","ERR_UNKNOWN_BUILTIN_MODULE"}) {
+            if (strcmp(page + 1, label) == 0) category = label;
+        }
+        return Text(env, "");
+    }
     if (n <= 0) {
-        auto phase = swshell::DshHost::GetInstance().GetSnapshot().phase;
-        return Text(env, phase == "error" || phase == "exited" ? "failed" : "");
+        const auto snap = swshell::DshHost::GetInstance().GetSnapshot();
+        if (snap.phase == "error") return Text(env, snap.error_code == "ERR_NODE_SYMBOL" ?
+            "DSH 缺少 Node 入口" : "DSH 无法加载 libnode");
+        if (snap.phase != "exited") return Text(env, "");
+        OH_LOG_Print(LOG_APP, LOG_ERROR, 0x3201, "DSHHost", "Node exit=%{public}d hint=%{public}s",
+                     snap.exit_code, category.c_str());
+        return Text(env, ("DSH · Node 退出 " + std::to_string(snap.exit_code) + " " + category).c_str());
     }
     opened = true;
     close(browser[0]);
     close(browser[1]);
     unsetenv("SWAI_BROWSER_FD");
-    constexpr char origin[] = "http://127.0.0.1:38927/";
+    constexpr char origin[] = "http://127.0.0.1:";
     if (n >= sizeof(page) || strncmp(page, origin, sizeof(origin)-1) != 0 ||
-        strlen(page) != static_cast<size_t>(n) || strpbrk(page, "\r\n")) return Text(env, "failed");
+        strlen(page) != static_cast<size_t>(n) || strpbrk(page, "\r\n")) return Text(env, "DSH 本机地址无效");
+    const char* port = page + sizeof(origin)-1;
+    size_t digits = strspn(port, "0123456789");
+    if (!digits || digits > 5 || *port == '0' || port[digits] != '/' || atoi(port) > 65535)
+        return Text(env, "DSH 本机端口无效");
+    OH_LOG_Print(LOG_APP, LOG_INFO, 0x3201, "DSHHost", "Local browser ready on port %{public}d", atoi(port));
     auto result = Text(env, page);
     memset(page, 0, sizeof(page));
     return result;

@@ -7,7 +7,7 @@ import zlib from '@ohos.zlib'
 let preparing: Promise<string> | undefined = undefined
 
 async function unpack(ctx: common.UIAbilityContext): Promise<string> {
-  const root = ctx.filesDir + '/dsh-030rc4-m1'
+  const root = ctx.filesDir + '/dsh-030rc4-m1-v8'
   const bin = '/node_modules/@deepseek-ai/dsh/lib/bin.js'
   if (fs.accessSync(root + bin)) return root
 

@@ -103,7 +103,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default --n
 构建使用本目录下的 probe 工程和仓库原有的 dsh_host.cpp、dsh_host.h、dsh_state.h。主工程保留完整 Swai。双引擎包只声明 INTERNET，默认进入 Codex，首次点「切换到 DSH」才解压并启动 Node。返回 Codex 后保留 DSH 进程内会话，不会反复启动 Node。点「全部停止」结束本应用的进程。切换不会撤回已发出的请求。
 
 - 两个引擎共用应用沙箱，DSH 使用独立的 dsh-workspace，Codex 的登录状态由官方库管理。不同目录不提供操作系统级隔离。不要给 DSH 配置可读取应用私有目录的插件。
-- 仅把 DSH 的浏览器启动适配到进程内匿名套接字和隐私 WebView，限本机 127.0.0.1:38927。关掉入口网址打印，不使用原 AgentWorkspace 的认证跳过补丁。禁止抓取 WebView 地址、登录页或设备码。
+- 仅把 DSH 的浏览器启动适配到进程内匿名套接字和隐私 WebView，从 0.4.1 起由 DSH 使用 --port 0 在 127.0.0.1 绑定系统分配的空闲端口，WebView 主页面只允许本次启动的同一来源。关掉入口网址打印，不使用原 AgentWorkspace 的认证跳过补丁。禁止抓取 WebView 地址、登录页或设备码。
 - 已保留原 DSH 运行时和网页。双引擎包拒绝 DSH 发往 Swai 原生工具桥的请求并记录拒绝事件。Codex 只开放经弹窗确认的单轮对话和只读 files。DSH 模型账号、其他工具和跨应用能力不在本次验收范围内。
 
 使用新的仓库外目录作为 $DshPrepared。根据 deps.json 下载并核对 libnode 的压缩包与解包后的 libnode.so 两个 SHA-256。把 libnode.so 放入 $DshPrepared。仅在获得安装许可后在两个空子目录中准备项目依赖。runtime 的 package.json 依赖为 @deepseek-ai/dsh 0.3.0-rc.4、debug 4.4.3、ms 2.1.3、zod 4.6.6，genui 依赖为 @changfenhuang/dsh-genui 0.18.0。在两个目录分别运行 npm install --no-audit --no-fund --ignore-scripts --omit=optional --install-strategy=hoisted --no-bin-links，genui 追加 --legacy-peer-deps。保留各自锁文件。

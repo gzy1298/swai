@@ -787,6 +787,14 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
                 "} catch(e) {}\n"
                 "try {\n"
                 "  process.stderr.write = function(chunk, encoding, cb) {\n"
+#ifdef SWAI_DUAL_HOST
+                "    try {\n"
+                "      if (process.env.SWAI_BROWSER_FD && !globalThis.__swaiStartupError) {\n"
+                "        const code = ['EADDRINUSE','EACCES','EPERM','MODULE_NOT_FOUND','ERR_DLOPEN_FAILED','ENOENT','SyntaxError','TypeError','ReferenceError','ERR_UNKNOWN_BUILTIN_MODULE'].find(c => String(chunk).includes(c));\n"
+                "        if (code) { globalThis.__swaiStartupError = true; fs.writeSync(Number(process.env.SWAI_BROWSER_FD), '!' + code); }\n"
+                "      }\n"
+                "    } catch (_) {}\n"
+#endif
                 "    if (typeof cb === 'function') cb(); else if (typeof encoding === 'function') encoding(); return true;\n"
                 "  };\n"
                 "} catch(e) {}\n"
@@ -1408,8 +1416,10 @@ bool DshHost::Start(const DshHostOptions& options, std::string& errOut) {
             "--host",
             "127.0.0.1",
             "--port",
+#ifdef SWAI_DUAL_HOST
+            "0",
+#else
             "38927",
-#ifndef SWAI_DUAL_HOST
             "--no-open"
 #endif
         };
