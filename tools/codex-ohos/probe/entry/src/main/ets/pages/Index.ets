@@ -8,6 +8,7 @@ import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import { ToolLoop, sensitive } from './ToolLoop'
+import { limitsText, usageText } from './Usage'
 import { readBuddy } from './Buddy'
 import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
@@ -129,6 +130,10 @@ struct Index {
   private writing: boolean = false
 
   private loop: ToolLoop = new ToolLoop()
+  @State quota: string = '订阅用量和剩余额度暂不可用'
+  @State usage: string = '尚无请求用量'
+  @State quotaOpen: boolean = false
+
   @State buddy: string = '离线'
   @State buddyOpen: boolean = false
   private expiry: number = -1
@@ -992,6 +997,14 @@ struct Index {
     }
   }
 
+  private readReport(): void {
+    const report: string = probe.report()
+    const lines = report.split('\n')
+    const limits = limitsText(lines[0])
+    if (limits) this.quota = limits + '\n更新于 ' + new Date().toLocaleString()
+    this.usage = usageText(lines[1])
+  }
+
   private start(kind: number, text: string = ''): void {
     this.preview = ''
     const context = this.getUIContext().getHostContext()
@@ -1038,6 +1051,7 @@ struct Index {
         }
       }
       const result: string = probe.poll()
+      if (result && kind >= 3) this.readReport()
       if (this.action === 5 && result) uiHost.mark(result.startsWith('模型请求超时') ? 15 : 16)
       if (this.action === 3 && result.startsWith('step:')) {
         this.dispatchStep(result.slice(5))
@@ -1085,6 +1099,12 @@ struct Index {
           Button('切换到 DSH').enabled(this.action < 0).height(38)
             .backgroundColor('#143B55').onClick(() => this.switchDsh())
         }.width('100%')
+        Button(this.quotaOpen ? '收起额度' : 'Codex 额度与用量').width('100%')
+          .onClick(() => { this.quotaOpen = !this.quotaOpen })
+        if (this.quotaOpen) {
+          Text(this.quota).width('100%').fontColor('#143B55')
+          Text(this.usage).width('100%').fontSize(14)
+        }
         Button('GPT 大小姐 · 小桶 ' + this.buddy).width('100%')
           .onClick(() => { this.buddyOpen = !this.buddyOpen })
         if (this.buddyOpen) {

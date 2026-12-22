@@ -21,13 +21,14 @@ const loop = stripTypeScriptTypes(read('ToolLoop').replace(/^export /gm,''))
 const Loop=Function(loop+';return ToolLoop')()
 const methods = section('async dispatchStep','private async manageFolder') +
   section('approveTool','aboutToAppear') + section('releaseTransfer','private async checkNetwork') +
-  section('start','aboutToDisappear')
+  section('readReport','aboutToDisappear')
 const Page = Function('probe','fs','UiTransfer','certificateManager','setInterval','clearInterval','validateTool','setTimeout','clearTimeout',
-  loop+'\n'+planner+'\n'+stripTypeScriptTypes('class Chat {\n'+methods+'\n}')+';return Chat')
+  stripTypeScriptTypes(read('Usage').replace(/^export /gm,''))+'\n'+loop+'\n'+planner+'\n'+stripTypeScriptTypes('class Chat {\n'+methods+'\n}')+';return Chat')
 const flush = () => new Promise(r=>setImmediate(r))
 function start(reply, external=false) {
   const t={calls:[],events:[],starts:0,releases:0,reads:0}
   const probe={
+    report:()=>'',
     start:(dir,kind,ca,text)=>{ if(kind===8){t.sent=JSON.parse(text);reply='Codex 回复\\n完成'}return ''}, poll:()=>reply, stop:()=>{},
     term(op,dir,script) {
       if(op==='poll') return t.chunk

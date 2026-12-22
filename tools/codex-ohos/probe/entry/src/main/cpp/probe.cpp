@@ -27,7 +27,7 @@ std::mutex guard;
 std::atomic_bool cancelled{false};
 bool busy = false;
 std::string status;
-std::string prompt;
+std::string prompt, quota, usage, summary;
 struct Job {
     std::string home;
     std::string ca;
@@ -48,6 +48,16 @@ bool Audit(const Job &job, const char *event)
 }
 
 bool Cancelled() { return cancelled.load(); }
+
+void OnReport(const char *text)
+{
+    std::lock_guard<std::mutex> lock(guard);
+    if (Cancelled() || !text) return;
+    std::string value(text);
+    if (value.rfind("quota:",0)==0) quota = value.substr(6);
+    if (value.rfind("usage:",0)==0) usage = value.substr(6);
+    if (value.rfind("summary:",0)==0 && summary.size()+value.size() < 12000) summary += value.substr(8);
+}
 
 void OnPrompt(const char *text)
 {
@@ -88,7 +98,7 @@ void *Worker(void *data)
             resolver = getaddrinfo("auth.openai.com", nullptr, &hints, &addresses);
             if (addresses) freeaddrinfo(addresses);
         }
-        run(job.home.c_str(), job.input.c_str(), job.action, OnPrompt, Cancelled, OnFinish);
+        run(job.home.c_str(), job.input.c_str(), job.action, job.action == 2 ? OnPrompt : OnReport, Cancelled, OnFinish);
         if (job.action == 5 && !Cancelled()) {
             std::lock_guard<std::mutex> lock(guard);
             if (status == "操作超时") {
@@ -135,6 +145,7 @@ napi_value Start(napi_env env, napi_callback_info info)
     busy = true;
     cancelled = false;
     status.clear();
+    quota.clear(); usage.clear(); summary.clear();
     prompt.clear();
     auto *job = new Job{dir, ca, input.data(), action};
     pthread_attr_t attr;
@@ -152,6 +163,12 @@ napi_value Start(napi_env env, napi_callback_info info)
         return Text(env, "后台线程未启动");
     }
     return Text(env, "");
+}
+
+napi_value Report(napi_env env, napi_callback_info)
+{
+    std::lock_guard<std::mutex> lock(guard);
+    return Text(env, quota + "\n" + usage + "\n" + summary);
 }
 
 napi_value Poll(napi_env env, napi_callback_info)
@@ -200,11 +217,12 @@ napi_value Init(napi_env env, napi_value exports)
         {"term", nullptr, localtools::Term, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"auditFiles", nullptr, AuditFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"report", nullptr, Report, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"poll", nullptr, Poll, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"devicePrompt", nullptr, DevicePrompt, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 7, props);
+    napi_define_properties(env, exports, 8, props);
     return exports;
 }
 napi_module module = {1, 0, nullptr, Init, "swaiprobe", nullptr, {nullptr}};
