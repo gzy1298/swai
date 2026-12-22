@@ -8,6 +8,7 @@ import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import { ToolLoop, sensitive } from './ToolLoop'
+import { readBuddy } from './Buddy'
 import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
 import { UiTransfer } from './UiTransfer'
@@ -128,6 +129,26 @@ struct Index {
   private writing: boolean = false
 
   private loop: ToolLoop = new ToolLoop()
+  @State buddy: string = '离线'
+  @State buddyOpen: boolean = false
+  private expiry: number = -1
+
+  private async refreshBuddy(): Promise<void> {
+    const ctx = this.getUIContext().getHostContext()
+    if (!ctx || this.buddy === '读取中') return
+    clearTimeout(this.expiry)
+    this.buddy = '离线'
+    if (probe.auditFiles(ctx.filesDir, 0, 20)) return
+    this.buddy = '读取中'
+    try {
+      this.buddy = await readBuddy()
+    } catch {
+      this.buddy = '离线 · 串口读取失败'
+    }
+    probe.auditFiles(ctx.filesDir, this.buddy.startsWith('在线') ? 1 : 2, 20)
+    this.expiry = setTimeout(() => { this.buddy = '离线 · 请刷新' }, 10000)
+  }
+
   @State toolOutput: string = ''
   private loopTimer: number = -1
 
@@ -1064,6 +1085,13 @@ struct Index {
           Button('切换到 DSH').enabled(this.action < 0).height(38)
             .backgroundColor('#143B55').onClick(() => this.switchDsh())
         }.width('100%')
+        Button('GPT 大小姐 · 小桶 ' + this.buddy).width('100%')
+          .onClick(() => { this.buddyOpen = !this.buddyOpen })
+        if (this.buddyOpen) {
+          Text('用 OTG 只连接小桶。读取串口 INFO，结果有效 10 秒。')
+          Button('确认仅连接小桶，读取 USB').enabled(this.buddy !== '读取中')
+            .onClick(() => { this.refreshBuddy() })
+        }
         if (this.mounted) {
           Text('切换保留 DSH 会话。如需停止两个引擎，请点全部停止。').fontSize(13)
           Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())

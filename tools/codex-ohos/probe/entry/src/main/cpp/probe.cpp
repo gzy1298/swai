@@ -41,7 +41,7 @@ bool Audit(const Job &job, const char *event)
     int fd = open((job.home + "/probe.log").c_str(),
                   O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return false;
-    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "calendar_request", "file_request", "files", "calendar.query", "calendar.create", "files.list", "files.read", "files.create", "folder", "terminal", "files.debug_read","files.overwrite","files.delete","translate"};
+    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "calendar_request", "file_request", "files", "calendar.query", "calendar.create", "files.list", "files.read", "files.create", "folder", "terminal", "files.debug_read","files.overwrite","files.delete","translate","buddy.info"};
     std::string line = std::to_string(time(nullptr)) + " " + names[job.action==8 && job.input.size() ? 3 : job.action==9 && job.input.size() ? 19 : job.action] + " " + event + "\n";
     bool ok = write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
     return close(fd) == 0 && ok;
@@ -184,7 +184,7 @@ napi_value AuditFiles(napi_env env, napi_callback_info info)
     char dir[1024]{};
     const char *events[] = {"start", "success", "failed", "stop", "approved", "denied", "auto_read"};
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 2 && count != 3) ||
-        (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 18)) ||
+        (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 20)) ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
         napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 6)
