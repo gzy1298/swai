@@ -154,6 +154,11 @@ struct Index {
     this.expiry = setTimeout(() => { this.buddy = '离线 · 请刷新' }, 10000)
   }
 
+  @State autoTranslate: boolean = true
+  @State original: boolean = false
+  @State translation: string = ''
+  private displayInput: string = ''
+  private answer: string = ''
   @State toolOutput: string = ''
   private loopTimer: number = -1
 
@@ -196,6 +201,8 @@ struct Index {
     }
     this.toolOutput = (this.toolOutput + '第 ' + (this.loop.steps.length + 1) + ' 步 · ' + step.name +
       ' · 退出码 ' + code + '\n' + stdout + (stderr ? '\n错误 · ' + stderr : '') + '\n').slice(-16000)
+    this.displayInput = (this.displayInput + '\n' + step.name + ' · 退出码 ' + code +
+      '\n' + stdout.slice(0,2400) + '\n' + stderr.slice(0,500)).slice(0,5000)
     const packet = this.loop.record(stdout, stderr, code)
     if (!packet) {
       this.finish('已到任务时限，未继续发送')
@@ -949,7 +956,7 @@ struct Index {
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
       message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
-        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。勿操作敏感数据。写入、删除及授权目录逐次审批。' : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
+        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。勿操作敏感数据。写入、删除及授权目录逐次审批。' + (this.autoTranslate ? '英文摘要和已回传的输出最多另用一次订阅翻译。' : '') : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
@@ -1003,6 +1010,12 @@ struct Index {
     const limits = limitsText(lines[0])
     if (limits) this.quota = limits + '\n更新于 ' + new Date().toLocaleString()
     this.usage = usageText(lines[1])
+    const summary = lines.slice(2).join('\n').trim()
+    if (this.action === 3 && summary && !sensitive(summary)) {
+      const text = '公开思考摘要 · ' + summary + '\n'
+      this.toolOutput = (this.toolOutput + text).slice(-16000)
+      this.displayInput = (this.displayInput + text).slice(0,5000)
+    }
   }
 
   private start(kind: number, text: string = ''): void {
@@ -1027,6 +1040,9 @@ struct Index {
         this.finish('检测到敏感字段，未发送')
         return
       }
+      this.translation = ''
+      this.original = false
+      this.displayInput = ''
       this.toolOutput = ''
       this.loop.begin(text)
       this.loopTimer = setTimeout(() => {
@@ -1039,9 +1055,10 @@ struct Index {
       this.finish(error)
       return
     }
-    this.action = kind === 8 ? 3 : kind === 6 ? 11 : kind === 7 ? 12 : kind
+    this.action = kind === 9 ? 19 : kind === 8 ? 3 : kind === 6 ? 11 : kind === 7 ? 12 : kind
     if (kind === 3) this.pageScroll.scrollEdge(Edge.Top)
     this.status = kind >= 3 ? '正在等待 Codex 回复…' : kind === 0 ? '正在加载 Codex…' : (kind === 1 ? '正在验证 HTTPS…' : '正在请求官方设备码…')
+    if (kind === 9) this.status = this.answer + '\n正在翻译显示内容…'
     this.timer = setInterval(() => {
       if (this.action === 2 && this.code.length === 0) {
         const prompt: string = probe.devicePrompt()
@@ -1066,7 +1083,20 @@ struct Index {
         this.timer = -1
         this.listDownloads()
       } else if (result.length > 0) {
+        if (kind === 9) {
+          const translated = result.startsWith('Codex 回复\n') ? result.slice(9).trim() : ''
+          if (translated && !sensitive(translated)) this.translation = translated
+          this.finish(this.answer + (this.translation ? '' : '\n翻译不可用，已显示原文'))
+          return
+        }
+        const translate = this.action === 3 && this.autoTranslate && result.startsWith('Codex 回复\n') &&
+          /\b(?!terminal\b|files\b)[a-zA-Z]{3,}\b/i.test(this.displayInput) && !sensitive(this.displayInput)
         this.finish(result)
+        if (translate) {
+          this.answer = result
+          this.start(9, this.displayInput)
+          if (this.action < 0) this.status = result + '\n翻译未启动'
+        }
       }
     }, 200)
   }
@@ -1081,7 +1111,7 @@ struct Index {
       uiHost.stop()
     }
     probe.stop()
-    this.finish(partial + '已请求停止' + warning)
+    this.finish(this.action === 19 ? this.answer + '\n翻译已停止' : partial + '已请求停止' + warning)
   }
 
   aboutToDisappear(): void {
@@ -1125,7 +1155,14 @@ struct Index {
         Text(this.status).fontSize(16).lineHeight(24).fontColor('#143B35').padding(16).width('100%')
           .backgroundColor('#E1F2EA').borderRadius(16)
         if (this.toolOutput) {
-          Text(this.toolOutput).fontSize(14).width('100%').fontColor('#294756')
+          if (this.translation) {
+            Text('中文译文 · 仅翻译公开摘要和已回传片段，最多 5000 字').fontSize(13)
+            Text(this.translation).fontSize(14).width('100%')
+            Button(this.original ? '收起原文' : '展开原文').onClick(() => { this.original = !this.original })
+          }
+          if (this.original || !this.translation) {
+            Text(this.toolOutput).fontSize(14).width('100%').fontColor('#294756')
+          }
         }
         if (this.preview.length > 0) {
           Image(this.preview).width('100%').height(400).objectFit(ImageFit.Contain)
@@ -1157,6 +1194,8 @@ struct Index {
           .onChange((value: string) => { this.message = value })
         Text('终端 · 沙箱 workspace  /  文件 · ' + (this.useFolder ? '已授权目录' : '沙箱 workspace'))
           .fontSize(13).fontColor('#465E6B')
+        Button(this.autoTranslate ? '英文自动翻译 · 已开启' : '英文自动翻译 · 已关闭')
+          .enabled(this.action < 0).onClick(() => { this.autoTranslate = !this.autoTranslate })
         Button('发送消息').width('100%').height(48).enabled(this.action < 0 && this.message.trim().length > 0)
           .backgroundColor('#176857').onClick(() => this.confirmTurn(3))
         Button(this.toolsOpen ? '收起日历、文件和终端' : '日历 · 文件 · 工作区终端')

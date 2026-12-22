@@ -25,11 +25,11 @@ const methods = section('async dispatchStep','private async manageFolder') +
 const Page = Function('probe','fs','UiTransfer','certificateManager','setInterval','clearInterval','validateTool','setTimeout','clearTimeout',
   stripTypeScriptTypes(read('Usage').replace(/^export /gm,''))+'\n'+loop+'\n'+planner+'\n'+stripTypeScriptTypes('class Chat {\n'+methods+'\n}')+';return Chat')
 const flush = () => new Promise(r=>setImmediate(r))
-function start(reply, external=false) {
+function start(reply, external=false, translate=false) {
   const t={calls:[],events:[],starts:0,releases:0,reads:0}
   const probe={
-    report:()=>'',
-    start:(dir,kind,ca,text)=>{ if(kind===8){t.sent=JSON.parse(text);reply='Codex 回复\\n完成'}return ''}, poll:()=>reply, stop:()=>{},
+    report:()=>translate?'\n\nChecking files now':'',
+    start:(dir,kind,ca,text)=>{ if(kind===9){t.translated=text;reply='Codex 回复\n正在检查文件'}if(kind===8){t.sent=JSON.parse(text);reply='Codex 回复\\n完成'}return ''}, poll:()=>reply, stop:()=>{},
     term(op,dir,script) {
       if(op==='poll') return t.chunk
       t.calls.push([op,script])
@@ -44,7 +44,7 @@ function start(reply, external=false) {
   const Test=Page(probe,{access:async()=>true},Lease,
     {getCertificateStorePath:()=>'/system',CertType:{}},fn=>{t.poll=fn;return 1},()=>{},()=> '',()=>1,()=>{})
   t.p=Object.assign(new Test(),{
-    action:-1,generation:0,loop:new Loop(),toolOutput:'',pageScroll:{scrollEdge(){}},useFolder:external,
+    autoTranslate:translate,action:-1,generation:0,loop:new Loop(),toolOutput:'',pageScroll:{scrollEdge(){}},useFolder:external,
     folder:{root:()=>'/test',run:async()=>{t.reads++;return 'ok:file'}},
     getUIContext:()=>({getHostContext:()=>({filesDir:'/test'}),showAlertDialog:d=>{t.dialog=d}})
   })
@@ -53,6 +53,22 @@ function start(reply, external=false) {
   return t
 }
 globalThis.Edge={Top:1}
+const translated=start('Codex 回复\n已完成',false,true)
+assert.equal(translated.p.action,19)
+translated.poll()
+assert.equal(translated.p.translation,'正在检查文件')
+assert.match(translated.p.toolOutput,/Checking files now/)
+assert.equal(translated.p.status,'Codex 回复\n已完成')
+assert.equal(translated.calls.length,0)
+const parseBuddy=Function(stripTypeScriptTypes(read('Buddy').split('export async')[0].replace(/^import .*$/gm,'').replace('export ',''))+';return parseBuddy')()
+const info='INFO protocol=13 uptime_ms=123 mode=idle requested=idle sound_volume=0 character=gpt-ojou extra=skip'
+assert.equal(parseBuddy(info),'在线 · 模式 idle · 音量 0%')
+for (const bad of ['protocol=13','character=gpt-ojou','sound_volume=0','mode=idle']) assert.equal(parseBuddy(info.replace(bad,'')),'')
+const limits=Function(stripTypeScriptTypes(read('Usage').replace(/^export /gm,''))+';return limitsText')()
+assert.equal(limits(''),'')
+assert.equal(limits('{}'),'')
+assert.match(limits('{"primary":{"used_percent":18.5,"window_minutes":300}}'),/5 小时 · 已用 18.5% · 剩余 81.5%/)
+console.log('PASS public summary translation isolation, serial identity and quota windows')
 const step=(name,args,id='call_1')=>'step:'+JSON.stringify({name,args:JSON.stringify(args),id})
 const terminal=script=>step('terminal',{script})
 const safe='pwd\nsleep 2\nls'
