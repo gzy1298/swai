@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-import { common, wantAgent } from '@kit.AbilityKit'
+import { geoLocationManager } from '@kit.LocationKit'
+import { abilityAccessCtrl, common, wantAgent } from '@kit.AbilityKit'
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { BusinessError } from '@kit.BasicServicesKit'
@@ -27,7 +28,35 @@ export class UiTransfer {
     }
   }
 
-  async start(): Promise<string> {
+  private heartbeat: number = -1
+  private listening: boolean = false
+  private listener = (_value: geoLocationManager.Location): void => {}
+
+  // Adapted from Swai BackgroundKeepAliveManager, scoped to one approved operation.
+  private async pulse(id: number): Promise<void> {
+    try {
+      if (!await notificationManager.isSupportTemplate('downloadTemplate') || this.cancelled) return
+      const template: notificationManager.NotificationTemplate = {
+        name: 'downloadTemplate', data: {
+          title: 'Swai 模拟下载保活', fileName: '本机 UI 任务进行中', progressValue: 98 + Math.floor(Date.now() / 10000) % 2
+        }
+      }
+      const request: notificationManager.NotificationRequest = {
+        id: id, notificationSlotType: notificationManager.SlotType.LIVE_VIEW, template: template,
+        content: {
+          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+          systemLiveView: { typeCode: 8, title: 'Swai 模拟下载保活', text: '本机 UI 操作结束即释放' }
+        }
+      }
+      await notificationManager.publish(request)
+    } catch { uiHost.mark(26) }
+  }
+
+  async start(mode: string): Promise<string> {
+    if (mode === 'off') {
+      uiHost.mark(25)
+      return ''
+    }
     if (UiTransfer.current) return '上次后台传输尚未释放，请查看 UI 诊断'
     UiTransfer.current = this
     uiHost.mark(17)
@@ -42,6 +71,21 @@ export class UiTransfer {
         return '请在系统设置中允许 Swai 通知后重试'
       }
       if (this.cancelled) return '已取消'
+      if (mode === 'location') {
+        phase = '定位权限'
+        const manager = abilityAccessCtrl.createAtManager()
+        const grant = await manager.requestPermissionsFromUser(this.context,
+          ['ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.LOCATION'])
+        if (this.cancelled) return '已取消'
+        if (!grant.authResults.some((v: number) => v === 0)) {
+          uiHost.mark(19)
+          return '未授权定位，可切换模拟下载或关闭保活'
+        }
+        try {
+          await manager.requestPermissionsFromUser(this.context, ['ohos.permission.LOCATION_IN_BACKGROUND'])
+        } catch { uiHost.mark(27) }
+        if (this.cancelled) return '已取消'
+      }
       phase = '后台传输'
       const info: wantAgent.WantAgentInfo = {
         wants: [{ bundleName: this.context.applicationInfo.name, abilityName: 'EntryAbility' }],
@@ -51,12 +95,26 @@ export class UiTransfer {
       }
       const agent = await wantAgent.getWantAgent(info)
       if (this.cancelled) return '已取消'
-      await backgroundTaskManager.startBackgroundRunning(this.context, ['dataTransfer'], agent)
+      const lease = await backgroundTaskManager.startBackgroundRunning(this.context, [mode], agent)
       this.active = true
       uiHost.mark(18)
       if (this.cancelled) {
         this.release()
         return '已取消'
+      }
+      if (mode === 'location') {
+        phase = '低功耗定位监听'
+        const request: geoLocationManager.LocationRequest = {
+          priority: geoLocationManager.LocationRequestPriority.LOW_POWER,
+          timeInterval: 7200, distanceInterval: 10000, maxAccuracy: 1000
+        }
+        geoLocationManager.on('locationChange', request, this.listener)
+        this.listening = true
+        uiHost.mark(23)
+      } else {
+        uiHost.mark(24)
+        this.pulse(lease.notificationId)
+        this.heartbeat = setInterval(() => { this.pulse(lease.notificationId) }, 10000)
       }
       this.watchdog = setTimeout(() => {
         if (!this.active || this.stopping) return
@@ -79,6 +137,13 @@ export class UiTransfer {
     if (!this.active || this.stopping) return
     this.stopping = true
     clearTimeout(this.watchdog)
+    clearInterval(this.heartbeat)
+    if (this.listening) {
+      try {
+        geoLocationManager.off('locationChange', this.listener)
+        this.listening = false
+      } catch { uiHost.mark(28) }
+    }
     this.end()
   }
 

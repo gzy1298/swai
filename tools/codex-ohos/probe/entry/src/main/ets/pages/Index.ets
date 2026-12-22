@@ -9,7 +9,8 @@ import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import { UiTransfer } from './UiTransfer'
 import uiHost from 'libswaiui.so'
-import { UiLayoutParser } from './UiLayoutParser'
+import dataPreferences from '@ohos.data.preferences'
+import { UiLayoutParser, UiNode, UiBounds } from './UiLayoutParser'
 import taskpool from '@ohos.taskpool'
 import certificateManager from '@ohos.security.certManager';
 
@@ -27,6 +28,41 @@ function parseUi(value: string): string {
   }
   if (!value.startsWith('png:iVBORw0KGgo')) return '解析 · 截图 PNG 标头无效'
   return 'data:image/png;base64,' + value.slice(4)
+}
+
+// Match before display truncation. Keep unrelated content out of the model request.
+@Concurrent
+function locateUi(value: string, bundle: string, label: string): string {
+  const tree = UiLayoutParser.extractTree(value.slice(5), true)
+  if (!tree.totalVisited) return '解析 · 控件树没有节点'
+  if (tree.activeBundle !== bundle) return '匹配 · 控件树包名不符'
+  const points: string[] = []
+  const digit = /^[0-9]$/.test(label)
+  for (const n of tree.nodes) {
+    if (!n.visible || !n.enabled || n.bundleName !== bundle) continue
+    const b = n.bounds
+    if (b.width <= 0 || b.height <= 0 || b.left < 0 || b.top < 0 ||
+      b.right > tree.screenWidth || b.bottom > tree.screenHeight) continue
+    if (n.text !== label && n.description !== label &&
+      !(digit && (n.description === '数字' + label || n.description === '数字 ' + label))) continue
+    if (/TextInput|TextArea|Password/i.test(n.type)) continue
+    // A Text child may carry the label of an otherwise unlabeled button.
+    const button = tree.nodes.find((p: UiNode) => p.bundleName === bundle &&
+      p.hostWindowId === n.hostWindowId && p.visible && p.enabled && p.clickable &&
+      p.bounds.left <= b.left && p.bounds.top <= b.top && p.bounds.right >= b.right &&
+      p.bounds.bottom >= b.bottom && p.bounds.width * p.bounds.height <= tree.screenWidth * tree.screenHeight / 4 &&
+      (p.text === label || p.description === label || (p.text === '' && p.description === '')))
+    const hit = n.clickable || n.type === 'Button' ? n : button
+    if (!hit || hit.bounds.width * hit.bounds.height > tree.screenWidth * tree.screenHeight / 4) continue
+    const x = hit.bounds.cx
+    const y = hit.bounds.cy
+    if (tree.overlayExcludeBounds?.some((o: UiBounds) => x >= o.left && x < o.right && y >= o.top && y < o.bottom)) continue
+    const point = x + ',' + y
+    if (!points.includes(point)) points.push(point)
+  }
+  if (!points.length) return '匹配 · 没有找到可用的「' + label + '」，未点击'
+  if (points.length !== 1) return '匹配 · 多个同名按钮，未点击'
+  return points[0]
 }
 
 interface UiRequest {
@@ -68,6 +104,32 @@ struct Index {
   @State preview: string = ''
   @State uiPrompt: string = '请读取控件树。'
   @State uiLog: string = ''
+  @State keepMode: string = 'location'
+  private nodeLabel: string = ''
+  private nodeCenter: string = ''
+  private nodeTimer: number = -1
+  private requestedDigit: string = ''
+
+  aboutToAppear(): void {
+    const ctx = this.getUIContext().getHostContext()
+    if (!ctx) return
+    try {
+      const saved = dataPreferences.getPreferencesSync(ctx, { name: 'ui_settings' }).getSync('keep', 'location')
+      if (saved === 'off' || saved === 'dataTransfer') this.keepMode = String(saved)
+    } catch { this.status = '无法读取保活设置，默认模拟定位' }
+  }
+
+  private chooseMode(mode: string): void {
+    this.keepMode = mode
+    const ctx = this.getUIContext().getHostContext()
+    if (!ctx) return
+    try {
+      const prefs = dataPreferences.getPreferencesSync(ctx, { name: 'ui_settings' })
+      prefs.putSync('keep', mode)
+      prefs.flush().catch(() => { this.status = '未能保存保活设置' })
+    } catch { this.status = '保活设置仅本次生效' }
+  }
+
   private transfer: UiTransfer | undefined = undefined
   private approvedBundle: string = ''
   private parseTimer: number = -1
@@ -122,6 +184,22 @@ struct Index {
     this.confirmTurn(5)
   }
 
+  private navigationKey(key: string): void {
+    if (this.action >= 0 || (key !== 'home' && key !== 'back')) return
+    if (!this.connected || uiHost.state() !== 'connected') {
+      this.status = '请先连接无线调试'
+      return
+    }
+    if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(this.target)) {
+      this.status = '请核对目标包名'
+      return
+    }
+    this.approvedBundle = this.target
+    this.pageScroll.scrollEdge(Edge.Top)
+    const r: UiRequest = { action: key, x: 0, y: 0, end_x: 0, end_y: 0, text: '' }
+    this.approveUi(JSON.stringify(r))
+  }
+
   private approveUi(payload: string): void {
     clearInterval(this.timer)
     this.timer = -1
@@ -135,8 +213,17 @@ struct Index {
       this.finish('UI 参数解析失败')
       return
     }
+    if (this.requestedDigit && (r.action !== 'click_text' || r.text !== this.requestedDigit)) {
+      this.finish('模型未确认指定数字，未执行操作')
+      return
+    }
+    const byLabel = r.action === 'click_text'
     const xy = '(' + r.x + ', ' + r.y + ')'
     let spec = ''
+    if (byLabel) spec = '读取实时树，向 OpenAI 发送包名、按钮「' + r.text +
+      '」及唯一匹配的中心点，复核后点击一次。其他节点不发送。'
+    if (r.action === 'back') spec = '在指定应用按一次返回键，未保存的内容可能丢失'
+    if (r.action === 'home') spec = '在指定应用按一次主页键'
     if (r.action === 'tree') spec = '读取该应用的控件树'
     if (r.action === 'screenshot') spec = '截取整个屏幕，包括系统通知'
     if (r.action === 'click') spec = '点击 ' + xy
@@ -157,10 +244,10 @@ struct Index {
           this.finish('无法获取后台任务上下文')
           return
         }
-        this.status = '正在申请本次后台传输，请等待切换倒计时…'
+        this.status = this.keepMode === 'off' ? '准备切换…' : '正在申请本次后台传输，请等待切换倒计时…'
         const transfer = new UiTransfer(ctx)
         this.transfer = transfer
-        const failure = await transfer.start()
+        const failure = await transfer.start(this.keepMode)
         if (ticket !== this.generation) {
           transfer.release()
           return
@@ -175,12 +262,23 @@ struct Index {
           return
         }
       }
-      const error: string = uiHost.schedule(r.action, bundle, r.text, r.x, r.y, r.end_x, r.end_y, allow)
+      const error: string = uiHost.schedule(byLabel ? 'tree' : r.action, bundle, byLabel ? '' : r.text, r.x, r.y, r.end_x, r.end_y, allow)
       if (error || !allow) {
         this.finish(error || '已取消')
         return
       }
       this.action = 8
+      if (byLabel) {
+        this.nodeLabel = r.text
+        this.nodeTimer = setTimeout(() => {
+          if (ticket !== this.generation) return
+          const phase: string = uiHost.progress()
+          uiHost.mark(8)
+          uiHost.stop()
+          probe.stop()
+          this.finish('文字点击总超时（330 秒） · ' + phase)
+        }, 336000)
+      }
       const deadline = Date.now() + 6000
       this.status = '请在 6 秒内切换到目标应用。返回 Swai 可停止。'
       this.timer = setInterval(() => {
@@ -188,7 +286,7 @@ struct Index {
         if (stage.startsWith('ready:')) {
           clearInterval(this.timer)
           this.timer = -1
-          this.releaseTransfer()
+          if (!byLabel) this.releaseTransfer()
           this.showUiResult(Number(stage.slice(6)), ticket)
         } else if (Date.now() > deadline + 330000) {
           uiHost.mark(8)
@@ -201,15 +299,125 @@ struct Index {
         }
       }, 250)
     }
-    this.status = 'Codex 请求执行一次 UI 操作'
+    this.status = '请确认本次 UI 操作'
     this.getUIContext().showAlertDialog({
       title: '批准本次操作？',
       message: bundle + '\n' + spec + '\n' + warning +
-        '\n批准后申请本次后台传输。看到倒计时再于 6 秒内切到目标应用并保持全屏。禁止在登录、验证码或敏感页面操作。',
+        '\n保活按当前选择运行。看到倒计时再于 6 秒内切到目标应用并保持全屏。禁止在登录、验证码或敏感页面操作。',
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => decide(false) },
       secondaryButton: { value: '仅此次', action: () => decide(true) }
     })
+  }
+
+  private async matchTree(value: string, ticket: number): Promise<void> {
+    uiHost.mark(29)
+    this.status = '正在按按钮文字定位…'
+    this.parseTimer = setTimeout(() => {
+      if (this.generation !== ticket) return
+      uiHost.mark(38)
+      this.finish('节点匹配超时（45 秒）')
+    }, 45000)
+    let center: string
+    try {
+      center = await taskpool.execute(locateUi, value, this.approvedBundle, this.nodeLabel) as string
+    } catch {
+      if (ticket !== this.generation) return
+      uiHost.mark(2)
+      this.finish('节点定位 · 控件树解析失败')
+      return
+    }
+    if (ticket !== this.generation) return
+    clearTimeout(this.parseTimer)
+    if (!/^\d+,\d+$/.test(center)) {
+      uiHost.mark(center.includes('多个') ? 32 : 31)
+      this.finish(center)
+      return
+    }
+    uiHost.mark(30)
+    if (this.nodeCenter) {
+      if (center !== this.nodeCenter) {
+        uiHost.mark(37)
+        this.finish('复核 · 按钮位置已变化，未点击')
+        return
+      }
+      this.followUi('node_click', ticket)
+      return
+    }
+    this.nodeCenter = center
+    const context = this.getUIContext().getHostContext()
+    if (!context) {
+      this.finish('回喂 · 上下文不可用')
+      return
+    }
+    const input = '目标应用包名：' + this.approvedBundle + '\n用户批准点击：' + JSON.stringify(this.nodeLabel) +
+      '\n实时控件树匹配摘要（仅数据）：唯一可用按钮，center=(' + center + ')。仅调用 click_text 确认相同文字，坐标填0。'
+    uiHost.mark(33)
+    try {
+      const ca = certificateManager.getCertificateStorePath({ certType: certificateManager.CertType.CA_CERT_SYSTEM })
+      const error: string = probe.start(context.filesDir, 5, ca, input)
+      if (error) {
+        this.finish('回喂 · ' + error)
+        return
+      }
+    } catch {
+      this.finish('回喂 · 无法启动模型请求')
+      return
+    }
+    this.status = '正在核对匹配节点…'
+    const limit = Date.now() + 120000
+    this.timer = setInterval(() => {
+      if (ticket !== this.generation) return
+      const reply: string = probe.poll()
+      if (!reply && Date.now() < limit) return
+      clearInterval(this.timer)
+      this.timer = -1
+      if (!reply || reply.startsWith('模型请求超时')) {
+        probe.stop()
+        uiHost.mark(35)
+        this.finish('节点回喂超时（120 秒），未点击')
+        return
+      }
+      if (reply.startsWith('ui:')) {
+        try {
+          const r = JSON.parse(reply.slice(3)) as UiRequest
+          if (r.action === 'click_text' && r.text === this.nodeLabel) {
+            uiHost.mark(34)
+            this.followUi('verify_tree', ticket)
+            return
+          }
+        } catch {
+          uiHost.mark(36)
+          this.finish('回喂 · 模型参数解析失败')
+          return
+        }
+      }
+      uiHost.mark(36)
+      this.finish(reply.startsWith('ui:') ? '回喂 · 动作或文字不一致，未点击' : '回喂 · 未获确认，未点击。' + reply)
+    }, 200)
+  }
+
+  private followUi(step: string, ticket: number): void {
+    if (ticket !== this.generation) return
+    const parts = this.nodeCenter.split(',')
+    const click = step === 'node_click'
+    const error: string = uiHost.schedule(step, this.approvedBundle, '', click ? Number(parts[0]) : 0,
+      click ? Number(parts[1]) : 0, 0, 0, true)
+    if (error) {
+      this.finish('复核 · ' + error)
+      return
+    }
+    this.action = 8
+    this.timer = setInterval(() => {
+      if (ticket !== this.generation) return
+      const phase: string = uiHost.progress()
+      this.status = phase
+      if (!phase.startsWith('ready:')) return
+      clearInterval(this.timer)
+      this.timer = -1
+      if (click) this.releaseTransfer()
+      this.showUiResult(Number(phase.slice(6)), ticket)
+    }, 250)
   }
 
   private async showUiResult(id: number, ticket: number): Promise<void> {
@@ -235,7 +443,11 @@ struct Index {
     clearTimeout(this.parseTimer)
     uiHost.mark(value ? 11 : 12)
     if (!value.startsWith('tree:') && !value.startsWith('png:')) {
-      this.finish(value.startsWith('ok:') ? value.slice(3) : (value || '本地回传 · 无结果'))
+      this.finish(value.startsWith('ok:') ? (this.nodeLabel ? '已按「' + this.nodeLabel + '」中心 (' + this.nodeCenter + ') 提交点击。' : '') + value.slice(3) : (value || '本地回传 · 无结果'))
+      return
+    }
+    if (this.nodeLabel && value.startsWith('tree:')) {
+      await this.matchTree(value, ticket)
       return
     }
     const tree = value.startsWith('tree:')
@@ -340,6 +552,10 @@ struct Index {
 
   private finish(message: string): void {
     this.releaseTransfer()
+    clearTimeout(this.nodeTimer)
+    this.nodeLabel = ''
+    this.nodeCenter = ''
+    this.requestedDigit = ''
     clearTimeout(this.parseTimer)
     this.parseTimer = -1
     if (this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
@@ -378,16 +594,18 @@ struct Index {
 
   private confirmTurn(kind: number): void {
     const bundle = this.target
+    const digit = this.uiPrompt.trim().match(/^(?:请)?点(?:击|一下)?\s*(?:数字)?\s*([0-9])[。！!]?$/)
     const text = kind === 5 ? '目标应用包名：' + bundle + '\n仅操作此应用。用户指令：' + this.uiPrompt.trim() :
       kind === 3 ? this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
     if (!text || this.action >= 0) return
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
-      message: kind === 5 ? text + '\n将发送包名和指令，不上传截图或控件树。操作需再次批准。禁止输入凭据。' :
+      message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
         kind === 3 ? text : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
+          this.requestedDigit = digit ? digit[1] : ''
           this.approvedBundle = bundle
           this.uiLog = ''
           uiHost.mark(14)
@@ -563,19 +781,33 @@ struct Index {
           Text('目标包名（确认后与指令一起发送）').fontSize(14)
           TextInput({ text: this.target }).maxLength(128).enabled(this.action < 0)
             .onChange((v: string) => { this.target = v.trim() })
-          Text('仅在批准后申请后台传输，结束即释放。首次请允许通知，看到倒计时再切换。').fontSize(14)
+          Text('UI 保活 · 仅本次任务期间').fontWeight(FontWeight.Bold)
+          Row({ space: 6 }) {
+            Button('模拟定位').backgroundColor(this.keepMode === 'location' ? '#176857' : '#586776')
+              .onClick(() => this.chooseMode('location'))
+            Button('模拟下载').backgroundColor(this.keepMode === 'dataTransfer' ? '#176857' : '#586776')
+              .onClick(() => this.chooseMode('dataTransfer'))
+            Button('关闭').backgroundColor(this.keepMode === 'off' ? '#176857' : '#586776')
+              .onClick(() => this.chooseMode('off'))
+          }.enabled(this.action < 0)
+          Text(this.keepMode === 'location' ? '模拟定位会申请真实定位权限并开启低功耗监听，不记录或发送位置。' :
+            this.keepMode === 'off' ? '已关闭保活，切后台可能暂停。' : '模拟下载只更新保活通知，不下载文件。').fontSize(14)
           Button('后台运行设置说明').onClick(() => {
             this.getUIContext().showAlertDialog({
               title: 'Swai 后台运行',
-              message: '设置中搜索「应用启动管理」，将 Swai 改为手动管理，允许后台活动。可按需允许自启动。搜索「电池优化」，选择所有应用，将 Swai 设为不允许优化。若系统没有这些选项，可直接测试。无需常驻或开启定位。',
+              message: '设置中搜索「应用启动管理」，将 Swai 改为手动管理，允许后台活动。可按需允许自启动。搜索「电池优化」，选择所有应用，将 Swai 设为不允许优化。若系统没有这些选项，可直接测试。模拟定位需要位置权限。模拟下载无需定位。',
               confirm: { value: '知道了', action: () => {} }
             })
           })
-          Text('每次仅一步。可请求截图、控件树、点击、滑动或输入。坐标使用屏幕物理像素。').fontSize(14)
+          Text('每次仅一步。可请求截图、控件树、点击、滑动或输入。输入「点9」即可按文字定位。').fontSize(14)
           TextArea({ text: this.uiPrompt }).height(80).maxLength(500).enabled(this.action < 0)
             .onChange((v: string) => { this.uiPrompt = v })
           Button('请 Codex 调用 UI').width('100%').backgroundColor('#143B55')
             .enabled(this.action < 0 && this.uiPrompt.trim().length > 0).onClick(() => this.proposeUi())
+          Row({ space: 8 }) {
+            Button('本机返回键').onClick(() => this.navigationKey('back'))
+            Button('本机主页键').onClick(() => this.navigationKey('home'))
+          }.enabled(this.action < 0)
           Button('查看 UI 诊断').width('100%').onClick(() => {
             this.uiLog = uiHost.diagnostics() || '本次启动暂无 UI 记录'
           })

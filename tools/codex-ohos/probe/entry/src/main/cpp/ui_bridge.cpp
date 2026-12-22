@@ -82,10 +82,10 @@ napi_value Mark(napi_env env,napi_callback_info info)
     napi_value arg;
     size_t count=1;
     int32_t code=-1;
-    const char *labels[]={"解析开始","解析完成","解析失败","解析超时","展示成功","展示失败","展示超时","授权超时","执行总超时","用户停止","回传读取开始","回传读取完成","回传读取失败","回传读取超时","模型请求开始","模型请求超时","模型请求返回","申请","已获准","申请失败","已释放","释放失败，请检查系统通知","保活超时"};
+    const char *labels[]={"解析开始","解析完成","解析失败","解析超时","展示成功","展示失败","展示超时","授权超时","执行总超时","用户停止","回传读取开始","回传读取完成","回传读取失败","回传读取超时","模型请求开始","模型请求超时","模型请求返回","申请","已获准","申请失败","已释放","释放失败，请检查系统通知","保活超时","模拟定位","模拟下载","关闭","下载通知不可用","后台定位未授予","定位释放失败","匹配开始","唯一匹配","没有匹配","存在歧义","回喂开始","回喂完成","回喂超时","模型未确认","窗口或节点变化","匹配超时"};
     if (napi_get_cb_info(env,info,&count,&arg,nullptr,nullptr)==napi_ok && count==1 &&
         napi_get_value_int32(env,arg,&code)==napi_ok && code>=0 && code<static_cast<int32_t>(sizeof(labels)/sizeof(labels[0]))) {
-        const char *stage=code<=3?"解析":code<=6?"展示":code==7?"连接":code>=17?"后台传输":code>=14?"模型请求":code>=10?"本地回传":nullptr;
+        const char *stage=code<=3?"解析":code<=6?"展示":code==7?"连接":code>=29?"节点定位":code>=17?"后台传输":code>=14?"模型请求":code>=10?"本地回传":nullptr;
         Trace(stage?stage:Phase(),labels[code],code==14);
     }
     return Text(env,"");
@@ -175,7 +175,7 @@ bool Valid(const Task &t)
         return true;
     }
     return t.text.empty() && (t.action=="click" || t.action=="swipe" ||
-                              t.action=="tree" || t.action=="screenshot");
+                              t.action=="home" || t.action=="back" || t.action=="tree" || t.action=="screenshot" || t.action=="verify_tree" || t.action=="node_click");
 }
 int Focus(const Task &t, const char *step)
 {
@@ -207,13 +207,19 @@ int Focus(const Task &t, const char *step)
     }
     Fail("当前前台不是指定应用");
 }
+// Only the single native worker accesses the previous tree's window.
+int treeWindow=-1;
+std::string treeBundle;
 std::string Execute(const Task &t)
 {
-    for(int i=0;i<60 && !cancelled;++i) std::this_thread::sleep_for(100ms);
+    const bool follow=t.action=="verify_tree" || t.action=="node_click";
+    if (!follow) { treeWindow=-1; treeBundle.clear(); }
+    for(int i=0;!follow && i<60 && !cancelled;++i) std::this_thread::sleep_for(100ms);
     if (cancelled) return "已停止";
     int win=Focus(t,"前台核对");
-    if (t.action=="tree" || t.action=="screenshot") {
-        bool tree=t.action=="tree";
+    if (follow && (win!=treeWindow || treeBundle!=t.bundle)) Fail("目标窗口已变化，未点击");
+    if (t.action=="tree" || t.action=="verify_tree" || t.action=="screenshot") {
+        bool tree=t.action!="screenshot";
         auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
         std::string path="/data/local/tmp/swai_ui_"+std::to_string(getpid())+"_"+std::to_string(stamp)+(tree?".json":".png");
         std::string cmd=tree ? "uitest dumpLayout -b "+t.bundle+" -p " : "uitest screenCap -p ";
@@ -234,12 +240,15 @@ std::string Execute(const Task &t)
             out.erase(std::remove_if(out.begin(),out.end(),[](char c){return c=='\n'||c=='\r';}),out.end());
             if (out.size()!=4*((bytes+2)/3)) Fail("截图数据长度不符");
         } else if (out.size()<bytes) Fail("控件树数据不完整");
+        if (tree) { treeWindow=win; treeBundle=t.bundle; }
         return (tree?"tree:":"png:")+out;
     }
     std::string xy=std::to_string(t.x)+" "+std::to_string(t.y);
     std::string op;
     if(t.action=="input") op="text '"+t.text+"'";
-    else if(t.action=="click") op="click "+xy;
+    else if(t.action=="home") op="keyEvent Home";
+    else if(t.action=="back") op="keyEvent Back";
+    else if(t.action=="click" || t.action=="node_click") op="click "+xy;
     else op="swipe "+xy+" "+std::to_string(t.ex)+" "+std::to_string(t.ey)+" 900";
     auto out=Exec("手势或输入","uitest uiInput "+op+" && echo SWAI_UI_OK",30);
     if(out.find("SWAI_UI_OK")==std::string::npos || out.find("Error")!=std::string::npos)
@@ -274,7 +283,8 @@ napi_value Schedule(napi_env env,napi_callback_info info)
     if(!Audit(t.action,approved?"approved":"denied")) return Text(env,"无法记录审批，未执行");
     if(!approved) return Text(env,"已取消本次操作");
     ++taskId;
-    Trace("切换等待",t.action,true);
+    if (t.action=="node_click" || t.action=="verify_tree") Trace("实时复核",t.action);
+    else Trace("切换等待",t.action,true);
     running=true;
     cancelled=false;
     result.clear();
