@@ -9,7 +9,24 @@ import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import uiHost from 'libswaiui.so'
 import { UiLayoutParser } from './UiLayoutParser'
+import taskpool from '@ohos.taskpool'
 import certificateManager from '@ohos.security.certManager';
+
+@Concurrent
+function receiveUi(id: number): string {
+  return uiHost.poll(id)
+}
+
+@Concurrent
+function parseUi(value: string): string {
+  if (value.startsWith('tree:')) {
+    const tree = UiLayoutParser.extractTree(value.slice(5), true)
+    if (!tree.totalVisited) return '解析 · 控件树没有节点'
+    return '控件树 · ' + tree.totalVisited + ' 个节点\n' + UiLayoutParser.formatSummary(tree, tree.nodes, 45)
+  }
+  if (!value.startsWith('png:iVBORw0KGgo')) return '解析 · 截图 PNG 标头无效'
+  return 'data:image/png;base64,' + value.slice(4)
+}
 
 interface UiRequest {
   action: string
@@ -49,6 +66,9 @@ struct Index {
   @State connected: boolean = false
   @State preview: string = ''
   @State uiPrompt: string = '请读取控件树。'
+  @State uiLog: string = ''
+  private approvedBundle: string = ''
+  private parseTimer: number = -1
 
   private connectUi(): void {
     const ctx = this.getUIContext().getHostContext()
@@ -67,13 +87,14 @@ struct Index {
       return
     }
     this.status = '正在连接本机无线调试…'
-    const until = Date.now() + 60000
+    const until = Date.now() + 90000
     this.timer = setInterval(() => {
       const state: string = uiHost.state()
       if (state === 'connected') {
         this.connected = true
         this.finish('本机调试已授权 · 127.0.0.1:' + this.port)
       } else if (Date.now() > until) {
+        uiHost.mark(7)
         uiHost.stop()
         this.finish('等待无线调试授权超时')
       } else if (state === 'auth') {
@@ -104,7 +125,7 @@ struct Index {
     this.timer = -1
     this.action = 7
     const ticket = ++this.generation
-    const bundle = this.target
+    const bundle = this.approvedBundle
     let r: UiRequest
     try {
       r = JSON.parse(payload) as UiRequest
@@ -137,15 +158,19 @@ struct Index {
       const deadline = Date.now() + 6000
       this.status = '请在 6 秒内切换到目标应用。返回 Swai 可停止。'
       this.timer = setInterval(() => {
-        const value: string = uiHost.poll()
-        if (value) {
-          this.showUiResult(value)
-        } else if (Date.now() > deadline + 45000) {
+        const stage: string = uiHost.progress()
+        if (stage.startsWith('ready:')) {
+          clearInterval(this.timer)
+          this.timer = -1
+          this.showUiResult(Number(stage.slice(6)), ticket)
+        } else if (Date.now() > deadline + 330000) {
+          uiHost.mark(8)
           uiHost.stop()
-          this.finish('UI 执行超时，请核对目标界面')
+          this.finish(stage + ' · UI 总时限 330 秒已到，请查看 UI 诊断')
         } else {
           const seconds = Math.ceil((deadline - Date.now()) / 1000)
-          this.status = seconds > 0 ? '请切换到目标应用，剩余 ' + seconds + ' 秒' : '正在检查前台窗口并执行…'
+          this.status = seconds > 0 ? '请切换到目标应用，剩余 ' + seconds + ' 秒' :
+            stage + ' · 已等待 ' + Math.floor((Date.now() - deadline) / 1000) + ' 秒'
         }
       }, 250)
     }
@@ -160,25 +185,69 @@ struct Index {
     })
   }
 
-  private showUiResult(value: string): void {
-    if (value.startsWith('tree:')) {
-      try {
-        const tree = UiLayoutParser.extractTree(value.slice(5), true)
-        this.finish('控件树 · ' + tree.totalVisited + ' 个节点\n' +
-          UiLayoutParser.formatSummary(tree, tree.nodes, 45))
-      } catch {
-        this.finish('控件树解析失败')
-      }
-    } else if (value.startsWith('png:')) {
-      const data = value.slice(4).trim()
-      if (!data.startsWith('iVBORw0KGgo')) {
-        this.finish('截图格式异常')
+  private async showUiResult(id: number, ticket: number): Promise<void> {
+    this.action = 9
+    this.status = '本地回传 · 正在异步读取结果…'
+    uiHost.mark(10)
+    this.parseTimer = setTimeout(() => {
+      if (this.generation !== ticket) return
+      uiHost.mark(13)
+      uiHost.stop()
+      this.finish('本地回传 · 读取超时（30 秒）')
+    }, 30000)
+    let value: string
+    try {
+      value = await taskpool.execute(receiveUi, id) as string
+    } catch {
+      if (ticket !== this.generation) return
+      uiHost.mark(12)
+      this.finish('本地回传 · 读取任务失败')
+      return
+    }
+    if (ticket !== this.generation) return
+    clearTimeout(this.parseTimer)
+    uiHost.mark(value ? 11 : 12)
+    if (!value.startsWith('tree:') && !value.startsWith('png:')) {
+      this.finish(value.startsWith('ok:') ? value.slice(3) : (value || '本地回传 · 无结果'))
+      return
+    }
+    const tree = value.startsWith('tree:')
+    const label = tree ? '控件树' : '截图'
+    this.status = '正在异步解析' + label + '…'
+    uiHost.mark(0)
+    this.parseTimer = setTimeout(() => {
+      if (this.generation !== ticket) return
+      uiHost.mark(3)
+      this.finish(label + '解析超时（45 秒）')
+    }, 45000)
+    try {
+      const display = await taskpool.execute(parseUi, value) as string
+      if (ticket !== this.generation) return
+      clearTimeout(this.parseTimer)
+      if (display.startsWith('解析 ·')) {
+        uiHost.mark(2)
+        this.finish(display)
         return
       }
-      this.preview = 'data:image/png;base64,' + data
-      this.finish('已截取屏幕 · 仅本机预览')
-    } else {
-      this.finish(value.startsWith('ok:') ? value.slice(3) : value)
+      uiHost.mark(1)
+      if (tree) {
+        this.finish(display)
+        return
+      }
+      this.action = 10
+      this.status = '正在解码截图…'
+      this.preview = display
+      this.pageScroll.scrollEdge(Edge.Top)
+      this.parseTimer = setTimeout(() => {
+        if (this.generation !== ticket) return
+        this.preview = ''
+        uiHost.mark(6)
+        this.finish('展示 · 截图解码超时（30 秒）')
+      }, 30000)
+    } catch {
+      if (ticket !== this.generation) return
+      uiHost.mark(2)
+      this.finish(label + '解析失败')
     }
   }
 
@@ -236,6 +305,8 @@ struct Index {
   }
 
   private finish(message: string): void {
+    clearTimeout(this.parseTimer)
+    this.parseTimer = -1
     if (this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
     clearInterval(this.timer)
     this.timer = -1
@@ -271,14 +342,23 @@ struct Index {
   }
 
   private confirmTurn(kind: number): void {
-    const text = kind === 5 ? this.uiPrompt.trim() : kind === 3 ? this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
+    const bundle = this.target
+    const text = kind === 5 ? '目标应用包名：' + bundle + '\n仅操作此应用。用户指令：' + this.uiPrompt.trim() :
+      kind === 3 ? this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
     if (!text || this.action >= 0) return
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
-      message: kind === 5 ? text + '\n只发送此指令。模型提出操作后需再次批准。禁止输入凭据。' :
+      message: kind === 5 ? text + '\n将发送包名和指令，不上传截图或控件树。操作需再次批准。禁止输入凭据。' :
         kind === 3 ? text : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '确认发送', action: () => this.start(kind, text) }
+      secondaryButton: { value: '确认发送', action: () => {
+        if (kind === 5) {
+          this.approvedBundle = bundle
+          this.uiLog = ''
+          uiHost.mark(14)
+        }
+        this.start(kind, text)
+      } }
     })
   }
 
@@ -349,6 +429,7 @@ struct Index {
         }
       }
       const result: string = probe.poll()
+      if (this.action === 5 && result) uiHost.mark(result.startsWith('模型请求超时') ? 15 : 16)
       if (this.action === 5 && result.startsWith('ui:')) {
         this.approveUi(result.slice(3))
       } else if (this.action === 4 && result === 'files:list_download') {
@@ -362,7 +443,10 @@ struct Index {
   }
 
   private stop(): void {
-    if (this.action >= 6) uiHost.stop()
+    if (this.action >= 6) {
+      uiHost.mark(9)
+      uiHost.stop()
+    }
     probe.stop()
     this.finish('已请求停止')
   }
@@ -396,8 +480,21 @@ struct Index {
           .backgroundColor('#E1F2EA').borderRadius(16)
         if (this.preview.length > 0) {
           Image(this.preview).width('100%').height(400).objectFit(ImageFit.Contain)
+            .onComplete(() => {
+              if (this.action === 10) {
+                uiHost.mark(4)
+                this.finish('已截取屏幕 · 仅本机预览')
+              }
+            })
+            .onError(() => {
+              if (this.action === 10) {
+                this.preview = ''
+                uiHost.mark(5)
+                this.finish('展示 · 截图解码失败')
+              }
+            })
         }
-        if (this.preview.length > 0 || this.status.startsWith('控件树 ·')) {
+        if (this.action < 0 && (this.preview.length > 0 || this.status.startsWith('控件树 ·'))) {
           Button('收起本机结果').onClick(() => {
             this.preview = ''
             this.status = '已收起，采集文件保留在手机上'
@@ -428,7 +525,7 @@ struct Index {
             Button(this.connected ? '已连接' : '连接').enabled(this.action < 0)
               .onClick(() => this.connectUi())
           }.width('100%')
-          Text('目标包名（仅本机使用）').fontSize(14)
+          Text('目标包名（确认后与指令一起发送）').fontSize(14)
           TextInput({ text: this.target }).maxLength(128).enabled(this.action < 0)
             .onChange((v: string) => { this.target = v.trim() })
           Text('每次仅一步。可请求截图、控件树、点击、滑动或输入。坐标使用屏幕物理像素。').fontSize(14)
@@ -436,6 +533,12 @@ struct Index {
             .onChange((v: string) => { this.uiPrompt = v })
           Button('请 Codex 调用 UI').width('100%').backgroundColor('#143B55')
             .enabled(this.action < 0 && this.uiPrompt.trim().length > 0).onClick(() => this.proposeUi())
+          Button('查看 UI 诊断').width('100%').onClick(() => {
+            this.uiLog = uiHost.diagnostics() || '本次启动暂无 UI 记录'
+          })
+          if (this.uiLog.length > 0) {
+            Text(this.uiLog).fontSize(13).width('100%').fontColor('#143B55')
+          }
         }
         Button(this.diagnostics ? '收起登录与诊断' : '登录与诊断').width('100%').height(44)
           .enabled(this.action < 0).fontColor('#143B55').backgroundColor('#E6EDF2')

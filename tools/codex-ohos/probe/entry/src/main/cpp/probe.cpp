@@ -82,6 +82,13 @@ void *Worker(void *data)
             if (addresses) freeaddrinfo(addresses);
         }
         run(job.home.c_str(), job.input.c_str(), job.action, OnPrompt, Cancelled, OnFinish);
+        if (job.action == 5 && !Cancelled()) {
+            std::lock_guard<std::mutex> lock(guard);
+            if (status == "操作超时") {
+                status = "模型请求超时（120 秒），未执行 UI 操作";
+                Audit(job, "model_timeout");
+            }
+        }
         if (job.action == 1 && !Cancelled()) {
             std::lock_guard<std::mutex> lock(guard);
             status += "\ngetaddrinfo=" + std::to_string(resolver);

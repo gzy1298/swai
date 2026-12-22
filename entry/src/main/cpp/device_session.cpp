@@ -362,7 +362,7 @@ void DeviceSession::TryNextCandidate()
             attempt->self = this;
             attempt->expectedGen = expectedGen;
             attempt->port = port;
-            attempt->probeTimeoutMs = singleExplicitPort_ ? 4000 : 800;
+            attempt->probeTimeoutMs = singleExplicitPort_ ? 15000 : 800;
             attempt->connectKey = connectKey_;
         }
     }
@@ -954,6 +954,7 @@ bool DeviceSession::Exec(const std::string &command, const std::string &bundleNa
         std::mutex mtx;
         std::condition_variable cv;
         bool done = false;
+        bool expired = false;
     };
     auto ctx = std::make_shared<SendCtx>();
     ctx->self = this;
@@ -963,6 +964,16 @@ bool DeviceSession::Exec(const std::string &command, const std::string &bundleNa
     ctx->payload = std::move(payload);
 
     if (!PostToLoop([ctx]() {
+            {
+                std::lock_guard<std::mutex> lock(ctx->mtx);
+                if (ctx->expired) return;
+                std::lock_guard<std::mutex> channel(ctx->self->execMutex_);
+                if (ctx->self->pendingChannelId_ != ctx->channelId || ctx->self->pendingAborted_) {
+                    ctx->done = true;
+                    ctx->cv.notify_all();
+                    return;
+                }
+            }
             ctx->sendRet = ctx->self->Send(ctx->sessionId, ctx->channelId, ctx->cmdFlag,
                                            reinterpret_cast<const uint8_t *>(ctx->payload.data()),
                                            static_cast<int>(ctx->payload.size()));
@@ -981,7 +992,19 @@ bool DeviceSession::Exec(const std::string &command, const std::string &bundleNa
 
     {
         std::unique_lock<std::mutex> lock(ctx->mtx);
-        ctx->cv.wait(lock, [&ctx] { return ctx->done; });
+        if (!ctx->cv.wait_for(lock, std::chrono::seconds(10), [&ctx] { return ctx->done; })) {
+            ctx->expired = true;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> channel(execMutex_);
+                pendingChannelId_ = 0;
+                streamChunkSink_ = nullptr;
+            }
+            SendChannelClose(ctx->sessionId, ctx->channelId);
+            result.exitCode = -125;
+            result.error = "hdc dispatch timed out";
+            return false;
+        }
     }
 
     if (ctx->sendRet < 0) {
