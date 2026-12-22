@@ -102,9 +102,10 @@ async fn run(
             std::process::id()
         ));
     }
-    if matches!(action, 3 | 4) {
+    if matches!(action, 3..=5) {
         use codex_core::swai_turn::{Outcome, run};
-        return Ok(match run(home, message, action == 4).await {
+        return Ok(match run(home, message, action).await {
+            Ok(Outcome::Ui(payload)) => format!("ui:{payload}"),
             Ok(Outcome::ListDownloads) => "files:list_download".into(),
             Ok(Outcome::Reply(text)) => format!("Codex 回复\n{text}"),
             Err(reason) => reason,

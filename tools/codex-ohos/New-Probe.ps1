@@ -49,3 +49,4 @@ foreach ($name in 'dsh_host.h','dsh_state.h','dsh_host.cpp') {
 }
 [IO.File]::Copy($node, "$libs\libnode.so", $false)
 [IO.File]::Copy($archive, "$raw\dsh-runtime.zip", $false)
+& "$PSScriptRoot\Copy-UiHost.ps1" -Destination $dest

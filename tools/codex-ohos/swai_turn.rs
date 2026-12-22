@@ -15,6 +15,7 @@ use std::{path::PathBuf, sync::Arc};
 pub enum Outcome {
     Reply(String),
     ListDownloads,
+    Ui(String),
 }
 
 fn failure(err: CodexErr) -> String {
@@ -24,7 +25,9 @@ fn failure(err: CodexErr) -> String {
     }
 }
 
-pub async fn run(home: PathBuf, message: String, files: bool) -> Result<Outcome, String> {
+pub async fn run(home: PathBuf, message: String, kind: i32) -> Result<Outcome, String> {
+    let files = kind == 4;
+    let ui = kind == 5;
     let cwd = home.parent().ok_or("沙箱不可用")?.join("workspace");
     std::fs::create_dir_all(&cwd).map_err(|_| "工作目录不可用")?;
     let mut cfg = ConfigBuilder::default()
@@ -123,6 +126,28 @@ pub async fn run(home: PathBuf, message: String, files: bool) -> Result<Outcome,
     if files {
         prompt.tools=vec![codex_tools::ToolSpec::Function(codex_tools::ResponsesApiTool{name:"files".into(),description:"只读列出应用下载目录，结果仅在手机显示。".into(),strict:true,defer_loading:None,parameters:serde_json::from_value(serde_json::json!({"type":"object","properties":{},"required":[],"additionalProperties":false})).map_err(|_|"工具配置错误")?,output_schema:None})].into();
     }
+    if ui {
+        prompt.base_instructions.text="你是 Swai。只处理用户明确要求的单个手机操作，调用一次 ui，手机端由用户选择目标并逐次确认。仅使用用户给出的物理像素坐标，不能猜测。截图和控件树只在手机显示。没有具体坐标或指令不明确就用中文询问。不可输入密码、验证码或凭据。未用坐标填 0，未用文本填空字符串。".into();
+        let point = serde_json::json!({"type":"integer","minimum":0,"maximum":16383});
+        let schema = serde_json::json!({"type":"object","properties":{
+            "action":{"type":"string","enum":["screenshot","tree","click","swipe","input"]},
+            "x": point,"y": point,"end_x": point,"end_y": point,
+            "text":{"type":"string","maxLength":100}
+        },"required":["action","x","y","end_x","end_y","text"],"additionalProperties":false});
+        prompt.tools = vec![codex_tools::ToolSpec::Function(
+            codex_tools::ResponsesApiTool {
+                name: "ui".into(),
+                description:
+                    "截图、读取控件树、点击、滑动或向已聚焦的普通文本框输入文字。无命令执行权限。"
+                        .into(),
+                strict: true,
+                defer_loading: None,
+                parameters: serde_json::from_value(schema).map_err(|_| "UI 工具配置错误")?,
+                output_schema: None,
+            },
+        )]
+        .into();
+    }
     let mut session = client.new_session();
     let mut stream = session
         .stream(
@@ -140,6 +165,7 @@ pub async fn run(home: PathBuf, message: String, files: bool) -> Result<Outcome,
         .map_err(failure)?;
     let mut reply = String::new();
     let mut list = false;
+    let mut pending_ui = None;
     while let Some(event) = stream.next().await {
         match event.map_err(failure)? {
             ResponseEvent::OutputTextDelta(delta) => reply.push_str(&delta),
@@ -149,6 +175,41 @@ pub async fn run(home: PathBuf, message: String, files: bool) -> Result<Outcome,
                 arguments,
                 ..
             }) => {
+                if ui && name == "ui" && namespace.is_none() && pending_ui.is_none() {
+                    #[derive(serde::Deserialize, serde::Serialize)]
+                    #[serde(deny_unknown_fields)]
+                    struct Request {
+                        action: String,
+                        x: u16,
+                        y: u16,
+                        end_x: u16,
+                        end_y: u16,
+                        text: String,
+                    }
+                    let r: Request = serde_json::from_str(&arguments).map_err(|_| "UI 参数无效")?;
+                    let origin = r.x == 0 && r.y == 0;
+                    let end = r.end_x == 0 && r.end_y == 0;
+                    let valid = match r.action.as_str() {
+                        "screenshot" | "tree" => origin && end && r.text.is_empty(),
+                        "click" => end && r.text.is_empty(),
+                        "swipe" => (r.x, r.y) != (r.end_x, r.end_y) && r.text.is_empty(),
+                        "input" => {
+                            origin
+                                && end
+                                && !r.text.is_empty()
+                                && r.text.chars().count() <= 100
+                                && r.text
+                                    .chars()
+                                    .all(|c| c.is_alphanumeric() || " .,_-!?，。！？".contains(c))
+                        }
+                        _ => false,
+                    };
+                    if !valid || [r.x, r.y, r.end_x, r.end_y].iter().any(|&n| n > 16383) {
+                        return Err("已拒绝非法 UI 参数".into());
+                    }
+                    pending_ui = Some(serde_json::to_string(&r).map_err(|_| "UI 参数编码失败")?);
+                    continue;
+                }
                 if !files
                     || list
                     || name != "files"
@@ -161,6 +222,9 @@ pub async fn run(home: PathBuf, message: String, files: bool) -> Result<Outcome,
                 list = true;
             }
             ResponseEvent::Completed { .. } => {
+                if let Some(request) = pending_ui {
+                    return Ok(Outcome::Ui(request));
+                }
                 if list {
                     return Ok(Outcome::ListDownloads);
                 }

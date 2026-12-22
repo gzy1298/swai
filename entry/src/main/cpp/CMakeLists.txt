@@ -62,6 +62,17 @@ set(HDC_SOURCES
     vendor/hdc/host/host_tcp.cpp
 )
 
+if (SWAI_UI_ONLY)
+    add_library(swaiui SHARED ../ui_bridge.cpp device_session.cpp discovery.cpp
+        crypto/hdc_crypto.cpp compat/hdc_stubs.cpp ${HDC_SOURCES})
+    target_include_directories(swaiui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/crypto ${COMPAT_DIR} ${HDC_COMMON_DIR} ${HDC_HOST_DIR})
+    target_compile_definitions(swaiui PRIVATE HDC_HOST HARMONY_PROJECT HOST_OHOS HDC_VERSION_CHECK HDC_HILOG)
+    target_compile_options(swaiui PRIVATE -fexceptions -fno-complete-member-pointers -Wno-implicit-fallthrough -Wno-unused-parameter)
+    target_link_libraries(swaiui PUBLIC libace_napi.z.so libhilog_ndk.z.so libohcrypto.so libuv.so)
+    return()
+endif()
+
 if (NOT DEFINED OHOS_ARCH)
     set(OHOS_ARCH "arm64-v8a")
 endif()

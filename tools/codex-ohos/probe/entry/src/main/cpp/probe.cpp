@@ -34,7 +34,7 @@ bool Audit(const Job &job, const char *event)
     int fd = open((job.home + "/probe.log").c_str(),
                   O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return false;
-    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "files"};
+    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "files"};
     std::string line = std::to_string(time(nullptr)) + " " + names[job.action] + " " + event + "\n";
     bool ok = write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
     return close(fd) == 0 && ok;
@@ -109,7 +109,7 @@ napi_value Start(napi_env env, napi_callback_info info)
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 4 ||
+        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 5 ||
         napi_get_value_string_utf8(env, args[2], ca, sizeof(ca), &len) != napi_ok ||
         len >= sizeof(ca)-1 ||
         napi_get_value_string_utf8(env, args[3], nullptr, 0, &len) != napi_ok || len >= sizeof(input) ||
@@ -173,7 +173,7 @@ napi_value AuditFiles(napi_env env, napi_callback_info info)
         len >= sizeof(dir)-1 || dir[0] != '/' ||
         napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 3)
         return Text(env, "参数错误");
-    return Text(env, Audit(Job{dir, "", "", 5}, events[event]) ? "" : "工具日志不可用");
+    return Text(env, Audit(Job{dir, "", "", 6}, events[event]) ? "" : "工具日志不可用");
 }
 
 napi_value Init(napi_env env, napi_value exports)
