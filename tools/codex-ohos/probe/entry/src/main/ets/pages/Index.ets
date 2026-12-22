@@ -7,6 +7,7 @@ import webview from '@ohos.web.webview'
 import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
+import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
 import { UiTransfer } from './UiTransfer'
 import uiHost from 'libswaiui.so'
 import dataPreferences from '@ohos.data.preferences'
@@ -110,13 +111,223 @@ struct Index {
   private nodeTimer: number = -1
   private requestedDigit: string = ''
 
+  @State toolsOpen: boolean = false
+  @State toolPrompt: string = '查询今天的日程'
+  @State folderName: string = ''
+  @State useFolder: boolean = false
+  @State debugRead: boolean = false
+  @State command: string = 'pwd\necho 开始\nsleep 2\nls'
+  private folder: Folder = new Folder()
+  private toolId: number = 0
+  private writing: boolean = false
+
+  private logTool(event: number): boolean {
+    const ctx = this.getUIContext().getHostContext()
+    return !!ctx && !probe.auditFiles(ctx.filesDir, event, this.toolId)
+  }
+
+  private completeTool(result: string): void {
+    const ok = result.startsWith('ok:')
+    const logged = this.logTool(ok ? 1 : 2)
+    this.toolId = 0
+    this.finish((ok ? result.slice(3) : result) + (logged ? '' : '\n结束日志写入失败'))
+  }
+
+  private async manageFolder(revoke: boolean): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    if (!ctx || this.action >= 0) return
+    this.action = 14
+    const ticket = ++this.generation
+    this.toolId = 14
+    if (!this.logTool(0)) {
+      this.finish('授权日志不可用')
+      return
+    }
+    this.status = revoke ? '正在解除授权…' : '请选择一个专用工作目录…'
+    try {
+      const result = revoke ? await this.folder.revoke(ctx) :
+        await this.folder.choose(ctx, () => this.generation === ticket)
+      this.folderName = this.folder.root(ctx, true)
+      this.useFolder = !!this.folderName
+      this.debugRead = false
+      if (ticket === this.generation) this.completeTool(result)
+    } catch (err) {
+      if (ticket === this.generation) this.completeTool('目录授权变更未完成 · ' + (err as BusinessError).code)
+    }
+  }
+
+  private askTool(calendar: boolean): void {
+    if (this.action >= 0 || !this.toolPrompt.trim()) return
+    const scope = calendar ? '默认日历' : this.useFolder ? '用户授权目录' : '应用沙箱 workspace'
+    const text = '手机本地时间 ' + localMinute(new Date()) + '。范围：' + scope + '。指令：' + this.toolPrompt.trim()
+    this.getUIContext().showAlertDialog({
+      title: '发送给 OpenAI？',
+      message: text + '\n仅发送上文。结果留在手机，实际操作需另行确认。勿输入凭据。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '确认发送', action: () => this.start(calendar ? 6 : 7, text) }
+    })
+  }
+
+  private approveTool(calendar: boolean, payload: string): void {
+    clearInterval(this.timer)
+    this.timer = -1
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    if (!ctx) {
+      this.finish('缺少应用上下文')
+      return
+    }
+    const ticket = ++this.generation
+    const external = !calendar && this.useFolder
+    let a: ToolArgs
+    try {
+      a = JSON.parse(payload) as ToolArgs
+      const invalid = validateTool(calendar, a)
+      if (invalid) {
+        this.finish(invalid)
+        return
+      }
+    } catch {
+      this.finish('本机工具请求解析失败')
+      return
+    }
+    const create = a.action === 'create'
+    const debug = external && this.debugRead && this.folder.persisted && a.action === 'read'
+    this.toolId = calendar ? (create ? 10 : 9) : (create ? 13 : a.action === 'read' ? 12 : 11)
+    if (!this.logTool(0)) {
+      this.finish('日志不可用，未执行')
+      return
+    }
+    const detail = calendar ? '系统默认日历 · 应用可见日程 · 本地时间\n' + (create ? a.title + '\n' : '') + a.start + ' — ' + a.end :
+      this.folder.root(ctx, external) + '/' + a.path + (create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '') +
+      (debug ? '\n若直接读取失败，允许通过已连接的本机无线调试只读此文件。' : '')
+    const name = calendar ? (create ? '创建一条日程' : '查询日程') :
+      (create ? '新建一个文件' : a.action === 'list' ? '列目录' : '只读文本')
+    this.status = '等待批准 · ' + name
+    const run = async (): Promise<void> => {
+      if (ticket !== this.generation || this.action === 13) return
+      this.action = 13
+      if (!this.logTool(4)) {
+        this.finish('审批记录失败，未执行')
+        return
+      }
+      this.writing = create
+      this.status = '正在执行 · ' + name
+      const alive = (): boolean => ticket === this.generation
+      try {
+        const result = calendar ? await calendarTask(ctx, a, alive) :
+          await this.folder.run(ctx, external, a, debug, alive)
+        if (alive()) this.completeTool(result)
+      } catch (err) {
+        if (alive()) this.completeTool(name + '失败 · ' + (err as BusinessError).code)
+      }
+    }
+    this.getUIContext().showAlertDialog({
+      title: name + '？', message: detail, autoCancel: false,
+      primaryButton: { value: '拒绝', action: () => {
+        if (ticket !== this.generation) return
+        this.logTool(5)
+        this.finish('已拒绝，未执行')
+      } },
+      secondaryButton: { value: create ? '仅此次写入' : '仅此次读取', action: () => { run() } }
+    })
+  }
+
+  private confirmCommand(): void {
+    if (this.action >= 0) return
+    const script = this.command.trim()
+    if (!script || script.split('\n').length > 12 || /[\x00-\x09\x0b-\x1f\u202a-\u202e\u2066-\u2069]/.test(script)) {
+      this.status = '请输入 1 到 12 行普通命令'
+      return
+    }
+    const lines = script.split('\n')
+    if (lines.some((line: string) => !!line && !/^(pwd|echo|ls|cat|sleep|mkdir|write|touch)( |$)/.test(line))) {
+      this.status = '命令不在允许列表内，整次未执行'
+      return
+    }
+    const writes = lines.some((line: string) => /^(mkdir|touch|write)( |$)/.test(line))
+    if (lines.filter((line: string) => /^(mkdir|touch|write)( |$)/.test(line)).length > 1) {
+      this.status = '一次只批准一项写入'
+      return
+    }
+    this.toolId = 15
+    if (!this.logTool(0)) {
+      this.finish('终端日志不可用')
+      return
+    }
+    this.action = 15
+    const ticket = ++this.generation
+    this.getUIContext().showAlertDialog({
+      title: writes ? '批准沙箱新建？' : '在沙箱运行？',
+      message: '仅 workspace，不联网，不覆盖。\n' + script,
+      autoCancel: false,
+      primaryButton: { value: '拒绝', action: () => {
+        if (ticket !== this.generation) return
+        this.logTool(5)
+        this.finish('已拒绝命令')
+      } },
+      secondaryButton: { value: '仅此次', action: () => { this.runCommand(script, ticket, writes) } }
+    })
+  }
+
+  private async runCommand(script: string, ticket: number, writes: boolean): Promise<void> {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    if (this.generation !== ticket) return
+    if (!ctx || !this.logTool(4)) {
+      this.finish('终端审批记录失败')
+      return
+    }
+    this.status = '正在准备工作区…'
+    try {
+      const root = ctx.filesDir + '/workspace'
+      if (!await fs.access(root)) await fs.mkdir(root)
+      if (ticket !== this.generation) return
+      const transfer = new UiTransfer(ctx)
+      this.transfer = transfer
+      const failure = await transfer.start(this.keepMode)
+      if (ticket !== this.generation) {
+        transfer.release()
+        return
+      }
+      if (failure) {
+        this.completeTool(failure)
+        return
+      }
+      this.writing = writes
+      const err: string = probe.term('start', ctx.filesDir, script)
+      if (err) {
+        this.completeTool(err)
+        return
+      }
+      this.status = '工作区终端 · 正在运行\n'
+      this.pageScroll.scrollEdge(Edge.Top)
+      const deadline = Date.now() + 270000
+      let output = ''
+      this.timer = setInterval(() => {
+        if (ticket !== this.generation) return
+        const chunk: string = probe.term('poll', '', '')
+        output = (output + chunk.slice(4)).slice(-65536)
+        if (chunk.startsWith('end:')) {
+          this.completeTool((output.endsWith('执行结束\n') ? 'ok:' : '') + output)
+        } else if (Date.now() > deadline) {
+          probe.term('stop', '', '')
+          this.completeTool(output + '终端超时，已请求停止')
+        } else if (chunk.length > 4) this.status = output
+      }, 120)
+    } catch (err) {
+      if (ticket === this.generation) this.completeTool('终端启动失败 · ' + (err as BusinessError).code)
+    }
+  }
+
   aboutToAppear(): void {
     const ctx = this.getUIContext().getHostContext()
     if (!ctx) return
     try {
+      this.folder.load(ctx as common.UIAbilityContext)
+      this.folderName = this.folder.root(ctx as common.UIAbilityContext, true)
+      this.useFolder = !!this.folderName
       const saved = dataPreferences.getPreferencesSync(ctx, { name: 'ui_settings' }).getSync('keep', 'location')
       if (saved === 'off' || saved === 'dataTransfer') this.keepMode = String(saved)
-    } catch { this.status = '无法读取保活设置，默认模拟定位' }
+    } catch { this.status = '未恢复目录或保活设置，请检查授权' }
   }
 
   private chooseMode(mode: string): void {
@@ -551,6 +762,8 @@ struct Index {
   }
 
   private finish(message: string): void {
+    this.toolId = 0
+    this.writing = false
     this.releaseTransfer()
     clearTimeout(this.nodeTimer)
     this.nodeLabel = ''
@@ -671,7 +884,7 @@ struct Index {
       this.finish(error)
       return
     }
-    this.action = kind
+    this.action = kind === 6 ? 11 : kind === 7 ? 12 : kind
     this.status = kind >= 3 ? '正在等待 Codex 回复…' : kind === 0 ? '正在加载 Codex…' : (kind === 1 ? '正在验证 HTTPS…' : '正在请求官方设备码…')
     this.timer = setInterval(() => {
       if (this.action === 2 && this.code.length === 0) {
@@ -683,7 +896,11 @@ struct Index {
       }
       const result: string = probe.poll()
       if (this.action === 5 && result) uiHost.mark(result.startsWith('模型请求超时') ? 15 : 16)
-      if (this.action === 5 && result.startsWith('ui:')) {
+      if (this.action === 11 && result.startsWith('calendar:')) {
+        this.approveTool(true, result.slice(9))
+      } else if (this.action === 12 && result.startsWith('files:')) {
+        this.approveTool(false, result.slice(6))
+      } else if (this.action === 5 && result.startsWith('ui:')) {
         this.approveUi(result.slice(3))
       } else if (this.action === 4 && result === 'files:list_download') {
         clearInterval(this.timer)
@@ -696,12 +913,15 @@ struct Index {
   }
 
   private stop(): void {
-    if (this.action >= 6) {
+    const warning = this.writing ? '。已提交的写入无法撤回，请核对结果' : ''
+    if (this.toolId) this.logTool(3)
+    if (this.action === 15) probe.term('stop', '', '')
+    if ((this.action >= 6 && this.action <= 10) || (this.action === 13 && this.debugRead && this.toolId === 12)) {
       uiHost.mark(9)
       uiHost.stop()
     }
     probe.stop()
-    this.finish('已请求停止')
+    this.finish('已请求停止' + warning)
   }
 
   aboutToDisappear(): void {
@@ -724,7 +944,7 @@ struct Index {
           Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())
         }
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
-        Text('单轮对话 · 官方订阅推理 · 文件名仅在本机显示')
+        Text('官方订阅推理 · 日历和文件结果仅在本机显示')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
         if (this.status.startsWith('设备码 POST') && this.pageCheck.length > 0) {
           Text(this.pageCheck).fontSize(14).lineHeight(20).fontColor('#465E6B')
@@ -761,6 +981,40 @@ struct Index {
           .onChange((value: string) => { this.message = value })
         Button('发送消息').width('100%').height(48).enabled(this.action < 0 && this.message.trim().length > 0)
           .backgroundColor('#176857').onClick(() => this.confirmTurn(3))
+        Button(this.toolsOpen ? '收起日历、文件和终端' : '日历 · 文件 · 工作区终端')
+          .width('100%').height(48).backgroundColor('#143B55').enabled(this.action < 0)
+          .onClick(() => { this.toolsOpen = !this.toolsOpen })
+        if (this.toolsOpen) {
+          Text('指令只发给所选工具，读取结果仅在手机显示。').fontSize(14)
+          TextArea({ text: this.toolPrompt, placeholder: '查询今天的日程 / 列出当前目录' })
+            .height(84).maxLength(900).enabled(this.action < 0)
+            .onChange((v: string) => { this.toolPrompt = v })
+          Row({ space: 8 }) {
+            Button('调用日历').layoutWeight(1).onClick(() => this.askTool(true))
+            Button('调用文件').layoutWeight(1).onClick(() => this.askTool(false))
+          }.width('100%').enabled(this.action < 0)
+          Text(this.useFolder ? '当前目录 · ' + this.folderName : '当前目录 · 应用沙箱 workspace').fontSize(14)
+          Row({ space: 6 }) {
+            if (this.folderName) {
+              Button(this.useFolder ? '切回沙箱' : '使用授权目录').onClick(() => { this.useFolder = !this.useFolder })
+              Button('解除目录授权').onClick(() => { this.manageFolder(true) })
+            } else {
+              Button('选择并持久授权目录').onClick(() => { this.manageFolder(false) })
+            }
+          }.enabled(this.action < 0)
+          if (this.useFolder && this.folder.persisted) {
+            Button(this.debugRead ? '调试只读兜底 · 已开启' : '调试只读兜底 · 关闭')
+              .enabled(this.action < 0).onClick(() => { this.debugRead = !this.debugRead })
+          }
+          Text('本机终端 · 仅沙箱 workspace').fontSize(18).fontWeight(FontWeight.Bold)
+          Text('每行一条，支持 pwd、ls、cat、echo、sleep、mkdir、touch、write 文件名 内容。仅新建，无覆盖或删除。').fontSize(14)
+          TextArea({ text: this.command }).height(110).maxLength(900).enabled(this.action < 0)
+            .onChange((v: string) => { this.command = v })
+          Text('与 UI 共用任务保活 · ' + (this.keepMode === 'location' ? '模拟定位（需定位授权）' :
+            this.keepMode === 'off' ? '关闭' : '模拟下载')).fontSize(14)
+          Button('本机后台运行').backgroundColor('#176857').enabled(this.action < 0)
+            .onClick(() => this.confirmCommand())
+        }
         Button('请 Codex 列出应用下载目录').width('100%').height(48).enabled(this.action < 0)
           .backgroundColor('#143B55').onClick(() => this.confirmTurn(4))
         Button(this.uiVisible ? '收起 UI 工具' : 'UI 工具 · 本机无线调试').width('100%').height(46)

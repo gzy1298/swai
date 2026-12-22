@@ -40,6 +40,7 @@ bool Read(napi_env env, napi_value value, std::string &s)
 }
 bool Audit(const std::string &action, const char *event)
 {
+    if (home.empty()) return false;
     int fd = open((home + "/probe.log").c_str(), O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0600);
     if (fd < 0) return false;
     std::string line = std::to_string(time(nullptr)) + " ui." + action + " " + event + "\n";
@@ -321,9 +322,33 @@ napi_value Stop(napi_env env,napi_callback_info)
     result.clear();
     return Text(env,"");
 }
+// Explicitly approved read-only fallback for a persisted document folder.
+// Never run arbitrary commands, traverse links or read outside public documents.
+napi_value ReadGranted(napi_env env,napi_callback_info info)
+{
+    napi_value args[2];
+    size_t count=2;
+    std::string dir,name;
+    if(napi_get_cb_info(env,info,&count,args,nullptr,nullptr)!=napi_ok || count!=2 ||
+       !Read(env,args[0],dir) || !Read(env,args[1],name) || name.empty() ||
+       dir.rfind("/storage/Users/currentUser/",0)!=0 || name.find('/')!=std::string::npos ||
+       name.front()=='.' || dir.find("/.")!=std::string::npos) return Text(env,"调试读取仅限已授权公共目录下的单个文件");
+    std::string full=dir+"/"+name;
+    for(unsigned char c:full) if(c<128 && !isalnum(c) && std::string(" /_.-").find(c)==std::string::npos)
+        return Text(env,"文件名不适用于调试读取");
+    if(!Session().IsReady()) return Text(env,"只读兜底未连接无线调试");
+    swshell::ExecResult r;
+    const std::string cmd="cd '"+dir+"' && test \"$(pwd -P)\" = '"+dir+"' && f='./"+name+
+        "' && test -f \"$f\" && test ! -L \"$f\" && test \"$(wc -c < \"$f\")\" -le 65536 && printf 'SWAI_READ_OK:' && head -c 65536 \"$f\"";
+    if(!Session().Exec(cmd,"",r,20)) return Text(env,r.exitCode==-124?"调试读取超时":"调试通道失败");
+    if(r.output.rfind("SWAI_READ_OK:",0)!=0 || r.output.find('\0')!=std::string::npos)
+        return Text(env,"只读兜底无法确认文件或内容过长");
+    return Text(env,"ok:"+r.output.substr(13));
+}
 napi_value Init(napi_env env,napi_value exports)
 {
     napi_property_descriptor props[]={
+        {"readGranted",nullptr,ReadGranted,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"connect",nullptr,Connect,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"state",nullptr,State,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"schedule",nullptr,Schedule,nullptr,nullptr,nullptr,napi_default,nullptr},
@@ -333,7 +358,7 @@ napi_value Init(napi_env env,napi_value exports)
         {"diagnostics",nullptr,Diagnostics,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"stop",nullptr,Stop,nullptr,nullptr,nullptr,napi_default,nullptr}
     };
-    napi_define_properties(env,exports,8,props);
+    napi_define_properties(env,exports,9,props);
     return exports;
 }
 napi_module module={1,0,nullptr,Init,"swaiui",nullptr,{nullptr}};

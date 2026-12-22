@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <napi/native_api.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sstream>
+#include <thread>
+#include <chrono>
+#include <vector>
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <ctime>
@@ -34,7 +41,7 @@ bool Audit(const Job &job, const char *event)
     int fd = open((job.home + "/probe.log").c_str(),
                   O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return false;
-    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "files"};
+    const char *names[] = {"core", "tls", "device_flow", "chat", "files_request", "ui_request", "calendar_request", "file_request", "files", "calendar.query", "calendar.create", "files.list", "files.read", "files.create", "folder", "terminal", "files.debug_read"};
     std::string line = std::to_string(time(nullptr)) + " " + names[job.action] + " " + event + "\n";
     bool ok = write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size());
     return close(fd) == 0 && ok;
@@ -116,7 +123,7 @@ napi_value Start(napi_env env, napi_callback_info info)
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 5 ||
+        napi_get_value_int32(env, args[1], &action) != napi_ok || action < 0 || action > 7 ||
         napi_get_value_string_utf8(env, args[2], ca, sizeof(ca), &len) != napi_ok ||
         len >= sizeof(ca)-1 ||
         napi_get_value_string_utf8(env, args[3], nullptr, 0, &len) != napi_ok || len >= sizeof(input) ||
@@ -170,29 +177,33 @@ napi_value Stop(napi_env env, napi_callback_info)
 
 napi_value AuditFiles(napi_env env, napi_callback_info info)
 {
-    napi_value args[2];
-    size_t count = 2, len = 0;
-    int32_t event = -1;
+    napi_value args[3];
+    size_t count = 3, len = 0;
+    int32_t event = -1, tool = 8;
     char dir[1024]{};
-    const char *events[] = {"start", "success", "failed", "stop"};
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
+    const char *events[] = {"start", "success", "failed", "stop", "approved", "denied"};
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || (count != 2 && count != 3) ||
+        (count == 3 && (napi_get_value_int32(env, args[2], &tool) != napi_ok || tool < 8 || tool > 16)) ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
         len >= sizeof(dir)-1 || dir[0] != '/' ||
-        napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 3)
+        napi_get_value_int32(env, args[1], &event) != napi_ok || event < 0 || event > 5)
         return Text(env, "参数错误");
-    return Text(env, Audit(Job{dir, "", "", 6}, events[event]) ? "" : "工具日志不可用");
+    return Text(env, Audit(Job{dir, "", "", tool}, events[event]) ? "" : "工具日志不可用");
 }
 
+#include "local_tools.h"
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor props[] = {
+        {"file", nullptr, localtools::File, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"term", nullptr, localtools::Term, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"auditFiles", nullptr, AuditFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"poll", nullptr, Poll, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"devicePrompt", nullptr, DevicePrompt, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 5, props);
+    napi_define_properties(env, exports, 7, props);
     return exports;
 }
 napi_module module = {1, 0, nullptr, Init, "swaiprobe", nullptr, {nullptr}};

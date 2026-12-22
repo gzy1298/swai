@@ -1,1 +1,1 @@
-{"string":[{"name":"app_name","value":"Swai"},{"name":"ui_location_reason","value":"仅在批准的界面操作期间使用低功耗定位维持后台连接，不保存或发送位置。"}]}
+{"string":[{"name":"app_name","value":"Swai"},{"name":"ui_location_reason","value":"仅在批准的界面操作期间使用低功耗定位维持后台连接，不保存或发送位置。"},{"name":"swai_read_events","value":"在本机查询指定时间的日程。"},{"name":"swai_create_event","value":"仅在你确认后向默认日历添加一条日程。"}]}

@@ -7,7 +7,11 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "extractNativeLibs": true,
-    "requestPermissions": [{"name": "ohos.permission.INTERNET"}, {"name": "ohos.permission.KEEP_BACKGROUND_RUNNING"},
+    "requestPermissions": [
+      {"name":"ohos.permission.READ_CALENDAR","reason":"$string:swai_read_events","usedScene":{"abilities":["EntryAbility"],"when":"inuse"}},
+      {"name":"ohos.permission.WRITE_CALENDAR","reason":"$string:swai_create_event","usedScene":{"abilities":["EntryAbility"],"when":"inuse"}},
+      {"name":"ohos.permission.FILE_ACCESS_PERSIST"},
+      {"name": "ohos.permission.INTERNET"}, {"name": "ohos.permission.KEEP_BACKGROUND_RUNNING"},
       {"name":"ohos.permission.APPROXIMATELY_LOCATION","reason":"$string:ui_location_reason","usedScene":{"abilities":["EntryAbility"],"when":"inuse"}},
       {"name":"ohos.permission.LOCATION","reason":"$string:ui_location_reason","usedScene":{"abilities":["EntryAbility"],"when":"inuse"}},
       {"name":"ohos.permission.LOCATION_IN_BACKGROUND","reason":"$string:ui_location_reason","usedScene":{"abilities":["EntryAbility"],"when":"inuse"}}],

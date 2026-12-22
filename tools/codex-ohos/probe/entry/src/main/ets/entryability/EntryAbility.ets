@@ -11,6 +11,7 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     UiTransfer.shutdown();
+    probe.term('stop', '', '');
     probe.stop();
   }
 }
