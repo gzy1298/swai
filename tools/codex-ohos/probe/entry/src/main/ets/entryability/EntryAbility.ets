@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { UiTransfer } from '../pages/UiTransfer';
 import UIAbility from '@ohos.app.ability.UIAbility';
 import type window from '@ohos.window';
 import probe from 'libswaiprobe.so';
@@ -9,6 +10,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    UiTransfer.shutdown();
     probe.stop();
   }
 }

@@ -82,10 +82,10 @@ napi_value Mark(napi_env env,napi_callback_info info)
     napi_value arg;
     size_t count=1;
     int32_t code=-1;
-    const char *labels[]={"解析开始","解析完成","解析失败","解析超时","展示成功","展示失败","展示超时","授权超时","执行总超时","用户停止","回传读取开始","回传读取完成","回传读取失败","回传读取超时","模型请求开始","模型请求超时","模型请求返回"};
+    const char *labels[]={"解析开始","解析完成","解析失败","解析超时","展示成功","展示失败","展示超时","授权超时","执行总超时","用户停止","回传读取开始","回传读取完成","回传读取失败","回传读取超时","模型请求开始","模型请求超时","模型请求返回","申请","已获准","申请失败","已释放","释放失败，请检查系统通知","保活超时"};
     if (napi_get_cb_info(env,info,&count,&arg,nullptr,nullptr)==napi_ok && count==1 &&
         napi_get_value_int32(env,arg,&code)==napi_ok && code>=0 && code<static_cast<int32_t>(sizeof(labels)/sizeof(labels[0]))) {
-        const char *stage=code<=3?"解析":code<=6?"展示":code==7?"连接":code>=14?"模型请求":code>=10?"本地回传":nullptr;
+        const char *stage=code<=3?"解析":code<=6?"展示":code==7?"连接":code>=17?"后台传输":code>=14?"模型请求":code>=10?"本地回传":nullptr;
         Trace(stage?stage:Phase(),labels[code],code==14);
     }
     return Text(env,"");

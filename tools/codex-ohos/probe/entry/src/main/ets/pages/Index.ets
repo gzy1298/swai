@@ -7,6 +7,7 @@ import webview from '@ohos.web.webview'
 import dshHost from 'libswaidsh.so'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
+import { UiTransfer } from './UiTransfer'
 import uiHost from 'libswaiui.so'
 import { UiLayoutParser } from './UiLayoutParser'
 import taskpool from '@ohos.taskpool'
@@ -67,6 +68,7 @@ struct Index {
   @State preview: string = ''
   @State uiPrompt: string = '请读取控件树。'
   @State uiLog: string = ''
+  private transfer: UiTransfer | undefined = undefined
   private approvedBundle: string = ''
   private parseTimer: number = -1
 
@@ -147,8 +149,32 @@ struct Index {
     const capture = r.action === 'tree' || r.action === 'screenshot'
     const warning = capture ? '结果仅在本机显示，采集文件保留在 /data/local/tmp。' :
       '请核对坐标和内容，操作可能触发发送、删除或付款。'
-    const decide = (allow: boolean): void => {
+    const decide = async (allow: boolean): Promise<void> => {
       if (ticket !== this.generation) return
+      if (allow) {
+        const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+        if (!ctx) {
+          this.finish('无法获取后台任务上下文')
+          return
+        }
+        this.status = '正在申请本次后台传输，请等待切换倒计时…'
+        const transfer = new UiTransfer(ctx)
+        this.transfer = transfer
+        const failure = await transfer.start()
+        if (ticket !== this.generation) {
+          transfer.release()
+          return
+        }
+        if (failure) {
+          this.finish(failure)
+          return
+        }
+        if (uiHost.state() !== 'connected') {
+          this.connected = false
+          this.finish('无线调试已断开，请重新连接')
+          return
+        }
+      }
       const error: string = uiHost.schedule(r.action, bundle, r.text, r.x, r.y, r.end_x, r.end_y, allow)
       if (error || !allow) {
         this.finish(error || '已取消')
@@ -162,6 +188,7 @@ struct Index {
         if (stage.startsWith('ready:')) {
           clearInterval(this.timer)
           this.timer = -1
+          this.releaseTransfer()
           this.showUiResult(Number(stage.slice(6)), ticket)
         } else if (Date.now() > deadline + 330000) {
           uiHost.mark(8)
@@ -178,7 +205,7 @@ struct Index {
     this.getUIContext().showAlertDialog({
       title: '批准本次操作？',
       message: bundle + '\n' + spec + '\n' + warning +
-        '\n批准后请在 6 秒内切换到目标应用并保持全屏。禁止在登录、验证码或敏感页面操作。',
+        '\n批准后申请本次后台传输。看到倒计时再于 6 秒内切到目标应用并保持全屏。禁止在登录、验证码或敏感页面操作。',
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => decide(false) },
       secondaryButton: { value: '仅此次', action: () => decide(true) }
@@ -291,6 +318,8 @@ struct Index {
   }
 
   private stopAll(): void {
+    if (this.action >= 0) this.stop()
+    UiTransfer.shutdown()
     probe.stop()
     clearInterval(this.browserTimer)
     this.getUIContext().getHostContext()?.getApplicationContext().killAllProcesses().catch(() => {
@@ -304,7 +333,13 @@ struct Index {
     return true
   }
 
+  private releaseTransfer(): void {
+    this.transfer?.release()
+    this.transfer = undefined
+  }
+
   private finish(message: string): void {
+    this.releaseTransfer()
     clearTimeout(this.parseTimer)
     this.parseTimer = -1
     if (this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
@@ -528,6 +563,14 @@ struct Index {
           Text('目标包名（确认后与指令一起发送）').fontSize(14)
           TextInput({ text: this.target }).maxLength(128).enabled(this.action < 0)
             .onChange((v: string) => { this.target = v.trim() })
+          Text('仅在批准后申请后台传输，结束即释放。首次请允许通知，看到倒计时再切换。').fontSize(14)
+          Button('后台运行设置说明').onClick(() => {
+            this.getUIContext().showAlertDialog({
+              title: 'Swai 后台运行',
+              message: '设置中搜索「应用启动管理」，将 Swai 改为手动管理，允许后台活动。可按需允许自启动。搜索「电池优化」，选择所有应用，将 Swai 设为不允许优化。若系统没有这些选项，可直接测试。无需常驻或开启定位。',
+              confirm: { value: '知道了', action: () => {} }
+            })
+          })
           Text('每次仅一步。可请求截图、控件树、点击、滑动或输入。坐标使用屏幕物理像素。').fontSize(14)
           TextArea({ text: this.uiPrompt }).height(80).maxLength(500).enabled(this.action < 0)
             .onChange((v: string) => { this.uiPrompt = v })
