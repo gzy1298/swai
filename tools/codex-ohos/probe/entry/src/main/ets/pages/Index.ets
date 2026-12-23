@@ -10,6 +10,7 @@ import probe from 'libswaiprobe.so';
 import { ToolLoop, sensitive } from './ToolLoop'
 import { limitsText, usageText } from './Usage'
 import { readBuddy } from './Buddy'
+import { ShellVm } from './ShellVm'
 import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
 import { UiTransfer } from './UiTransfer'
@@ -94,6 +95,7 @@ struct Index {
   @State tlsReady: boolean = false
   @State pageCheck: string = ''
   @State code: string = ''
+  private shell: ShellVm = new ShellVm()
   private generation: number = 0
   private dns: string = ''
   private timer: number = -1
@@ -124,7 +126,7 @@ struct Index {
   @State folderName: string = ''
   @State useFolder: boolean = false
   @State debugRead: boolean = false
-  @State command: string = 'pwd\necho 开始\nsleep 2\nls'
+  @State command: string = 'pwd\nfor n in 1 2 3; do echo $((n*n)); done | sort -rn'
   private folder: Folder = new Folder()
   private toolId: number = 0
   private writing: boolean = false
@@ -382,26 +384,25 @@ struct Index {
       return
     }
     const script = plan.script
-    const writes = plan.writes
-    if (automatic && !writes) {
-      this.runCommand(script, ticket, false, true)
+    if (automatic) {
+      this.runCommand(script, ticket, true)
       return
     }
     this.status = '等待本次终端审批'
     this.getUIContext().showAlertDialog({
-      title: writes ? '批准工作区新建？' : '在沙箱运行？',
-      message: '仅 workspace，不联网，不覆盖。\n' + script,
+      title: '在隔离 Shell 中运行？',
+      message: '工作区只读快照，临时文件仅本次有效，不联网。\n' + script,
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => {
         if (ticket !== this.generation) return
         this.logTool(5)
         this.finish('已拒绝，整次未执行')
       } },
-      secondaryButton: { value: '仅此次', action: () => { this.runCommand(script, ticket, writes, false) } }
+      secondaryButton: { value: '仅此次', action: () => { this.runCommand(script, ticket, false) } }
     })
   }
 
-  private async runCommand(script: string, ticket: number, writes: boolean, unattended: boolean): Promise<void> {
+  private async runCommand(script: string, ticket: number, unattended: boolean): Promise<void> {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
     if (this.generation !== ticket) return
     if (!ctx || !this.logTool(unattended ? 6 : 4)) {
@@ -426,33 +427,50 @@ struct Index {
         this.completeTool(failure)
         return
       }
-      this.writing = writes
-      const err: string = probe.term(writes ? 'startWrite' : 'start', ctx.filesDir, script)
-      if (err) {
-        this.completeTool(err)
-        return
-      }
-      const heading = '工作区终端 · ' + (unattended ? '自动只读' : '已批准') + '\n'
+      const heading = '工作区终端 · BusyBox ash · 临时快照\n'
       this.status = heading + '正在运行…'
-      this.pageScroll.scrollEdge(Edge.Top)
-      const deadline = Date.now() + 270000
+      const deadline = Date.now() + 30000
       let output = ''
-      this.timer = setInterval(() => {
-        if (ticket !== this.generation) return
-        const chunk: string = probe.term('poll', '', '')
-        const split = chunk.indexOf(':')
-        output = (output + chunk.slice(split + 1)).slice(-65536)
-        if (!chunk.startsWith('run:')) {
-          const exit = Number(chunk.slice(0, split))
-          const error: string = exit === 124 ? '单条命令超时' : probe.term('error', '', '')
-          this.completeTool((exit === 0 ? 'ok:' : '') + heading + output + error + '\n退出码 ' + exit, output, error, exit)
-        } else if (Date.now() > deadline) {
-          probe.term('stop', '', '')
-          this.completeTool(output + '终端超时，已请求停止', output, '终端总超时', 124)
-        } else if (chunk.length > 4) this.status = heading + output
+      let error = ''
+      let pending = true
+      this.timer = setInterval(async () => {
+        if (ticket !== this.generation || this.action !== 15) return
+        if (Date.now() > deadline) {
+          this.shell.stop()
+          clearInterval(this.timer)
+          this.completeTool(output + '终端超时，已停止', output, error + '终端总超时', 124)
+          return
+        }
+        if (pending) return
+        pending = true
+        try {
+          const frame = await this.shell.poll(ticket)
+          if (ticket !== this.generation || this.action !== 15) return
+          output += frame.out
+          error += frame.err
+          const display = heading + output + (error ? '\n错误 · ' + error : '')
+          if (frame.code >= 0) {
+            this.shell.stop()
+            clearInterval(this.timer)
+            this.completeTool((frame.code === 0 ? 'ok:' : '') + display + '\n退出码 ' + frame.code,
+              output, error, frame.code)
+          } else if (frame.out || frame.err) this.status = display
+        } catch {
+          if (ticket === this.generation && this.action === 15) {
+            this.shell.stop()
+            this.completeTool('Shell 回传失败，已停止')
+          }
+        } finally {
+          pending = false
+        }
       }, 120)
+      await this.shell.start(ticket, script, root)
+      pending = false
     } catch (err) {
-      if (ticket === this.generation) this.completeTool('终端启动失败 · ' + (err as BusinessError).code)
+      if (ticket === this.generation && this.action === 15) {
+        this.shell.stop()
+        this.completeTool('隔离 Shell 启动失败 · ' + (err as BusinessError).code)
+      }
     }
   }
 
@@ -956,7 +974,7 @@ struct Index {
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
       message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
-        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。勿操作敏感数据。写入、删除及授权目录逐次审批。' + (this.autoTranslate ? '英文摘要和已回传的输出最多另用一次订阅翻译。' : '') : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
+        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。Shell 只读工作区文本快照，临时修改不保留。勿操作敏感数据。写入、删除及授权目录逐次审批。' + (this.autoTranslate ? '英文摘要和已回传的输出最多另用一次订阅翻译。' : '') : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
@@ -1105,7 +1123,7 @@ struct Index {
     const partial = this.action === 15 && this.status.startsWith('工作区终端') ? this.status + '\n' : ''
     const warning = this.writing ? '。已提交的写入无法撤回，请核对结果' : ''
     if (this.toolId) this.logTool(3)
-    if (this.action === 15) probe.term('stop', '', '')
+    if (this.action === 15) this.shell.stop()
     if ((this.action >= 6 && this.action <= 10) || (this.action === 13 && this.debugRead && this.toolId === 12)) {
       uiHost.mark(9)
       uiHost.stop()
@@ -1224,8 +1242,8 @@ struct Index {
               .enabled(this.action < 0).onClick(() => { this.debugRead = !this.debugRead })
           }
           Text('本机终端 · 仅沙箱 workspace').fontSize(18).fontWeight(FontWeight.Bold)
-          Text('每行一条，支持 pwd、ls、cat、echo、sleep、mkdir、touch、write 文件名 内容。仅新建，无覆盖或删除。').fontSize(14)
-          TextArea({ text: this.command }).height(110).maxLength(900).enabled(this.action < 0)
+          Text('BusyBox ash · 25 秒 · 禁网。只读工作区文本快照（每目录前 100 项，单文件 64 KiB，敏感文件跳过）。临时文件随脚本结束失效。持久写入请用 files。').fontSize(14)
+          TextArea({ text: this.command }).height(110).maxLength(8192).enabled(this.action < 0)
             .onChange((v: string) => { this.command = v })
           Text('与 UI 共用任务保活 · ' + (this.keepMode === 'location' ? '模拟定位（需定位授权）' :
             this.keepMode === 'off' ? '关闭' : '模拟下载')).fontSize(14)
@@ -1303,6 +1321,10 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      Web({ src: $rawfile('ash.html'), controller: this.shell.controller, incognitoMode: true })
+        .width(1).height(1).opacity(0).hitTestBehavior(HitTestMode.None)
+        .javaScriptAccess(true).domStorageAccess(false).fileAccess(false)
+        .onlineImageAccess(false).blockNetwork(true)
       if (!this.dsh) {
         this.codexView()
         if (this.action >= 0) {

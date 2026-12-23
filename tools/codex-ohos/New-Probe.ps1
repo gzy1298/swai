@@ -5,10 +5,12 @@ param(
   [Parameter(Mandatory)][string]$Binary,
   [Parameter(Mandatory)][string]$NativeSdk,
   [Parameter(Mandatory)][string]$DshPrepared,
+  [string]$WasiSh = $env:WASI_SH_DIR,
   [Parameter(Mandatory)][string]$Destination
 )
 $ErrorActionPreference = 'Stop'
 if (Test-Path -LiteralPath $Destination) { throw 'Choose a new destination. Existing projects are preserved.' }
+if (!$WasiSh) { throw 'Set WASI_SH_DIR to the verified wasi-sh 0.11.0 package, see ash/README.md' }
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $dest = [IO.Path]::GetFullPath($Destination)
 if ($dest.StartsWith("$repo\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a destination outside this checkout.' }
@@ -35,6 +37,8 @@ foreach ($file in 'AppScope\resources\base\media\background.png',
 }
 $raw = "$dest\entry\src\main\resources\rawfile"
 [IO.Directory]::CreateDirectory($raw) | Out-Null
+& node "$PSScriptRoot\ash\bundle.mjs" $WasiSh "$raw\ash.html"
+if ($LASTEXITCODE) { throw 'Cannot build the offline shell' }
 foreach ($file in 'LICENSE','NOTICE') {
   [IO.File]::Copy("$CodexRoot\$file", "$raw\codex-$file.txt", $false)
 }

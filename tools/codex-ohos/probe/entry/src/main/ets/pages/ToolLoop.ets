@@ -50,13 +50,13 @@ export class ToolLoop {
     if (!step || Date.now() >= this.deadline || sensitive(stdout) || sensitive(stderr)) return ''
     const output: ToolOutput = {
       stdout: stdout.slice(0, 2400), stderr: stderr.slice(0, 500), exit_code: code,
-      truncated: stdout.length > 2400 || stderr.length > 500 || stdout.includes('[输出已截断]')
+      truncated: stdout.length > 2400 || stderr.length > 500 || stdout.includes('[输出已截断]') || stderr.includes('[输出已截断]')
     }
     step.result = JSON.stringify(output)
     this.steps.push(step)
     this.current = undefined
     this.failures = code === 0 ? 0 : this.failures + 1
-    this.finalOnly = this.steps.length >= 8 || this.failures >= 2 || code === 124
+    this.finalOnly = this.steps.length >= 8 || this.failures >= 2 || code === 124 || code === 126
     const packet: History = { goal: this.goal, history: this.steps, final_only: this.finalOnly }
     return JSON.stringify(packet)
   }

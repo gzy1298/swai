@@ -202,7 +202,13 @@ pub unsafe extern "C" fn swai_codex_run(
         if input.is_null() || dir.is_null() {
             return Err("无沙箱目录");
         }
-        let message=unsafe {CStr::from_ptr(input)}.to_str().map_err(|_|"输入无效")?.to_owned(); let home = PathBuf::from(
+        let input = unsafe { CStr::from_ptr(input) };
+        // Eight steps may include escaped multiline shell programs and output.
+        if input.to_bytes().len() > if action == 8 { 1_048_576 } else { 196_608 } {
+            return Err("输入超过长度限制");
+        }
+        let message = input.to_str().map_err(|_|"输入无效")?.to_owned();
+        let home = PathBuf::from(
             unsafe { CStr::from_ptr(dir) }
                 .to_str()
                 .map_err(|_| "无效沙箱目录")?,

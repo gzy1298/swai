@@ -1,5 +1,7 @@
 # Codex 的 OHOS 进程内适配
 
+**v0.8.0 构建前请先[准备隔离 Shell](ash/README.md)**，设置 WASI_SH_DIR 后再执行 New-Probe.ps1。下文 v0.6 系列的命令限制仅记录历史版本。主聊天现可连续调用真实 BusyBox ash 与 files，终端的临时修改不自动写回。
+
 补丁对应 [openai/codex 的 6d54857](https://github.com/openai/codex/tree/6d5485746bb95778e985fd7045971805cf0fa73e)，目标为 `aarch64-unknown-linux-ohos`。请在该版本的独立源码目录和开发分支上应用一次。保留上游 Apache-2.0 许可和版权声明。
 
 `posix_child.rs` 在 Linux 上编译，但原先只对 GNU 和 musl 定义了 `addchdir`。OHOS 的 Rust 环境标识为 `ohos`。补丁让它使用已有的 GNU 运行时检测。若 libc 没有 `posix_spawn_file_actions_addchdir_np`，原生尝试返回 `Ok(None)`，由 `child_command.rs` 通过原 Tokio 命令启动子进程，保留其工作目录和进程管理设置。

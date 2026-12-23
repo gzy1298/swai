@@ -13,10 +13,9 @@ const section = (first,last) => {
 }
 const planner = stripTypeScriptTypes(read('CommandPlan').replace(/^export /gm,''))
 const plan = Function(planner+';return commandPlan')()
-for (const bad of ['pwd\nunknown', 'ls /', 'cat ../test', 'cat .codex/auth.json', 'touch a\nmkdir b',
-  'sleep 21', 'pwd\n'.repeat(13), 'write a', 'ls *', 'echo x\u202e', 'cat x | echo y', 'cat a;pwd', 'write a x\ninvalid']) {
-  assert.ok(plan(bad).error,bad)
-}
+for (const bad of ['',null,'\0','a'.repeat(8193)]) assert.ok(plan(bad).error)
+const long = 'pwd\n'.repeat(24)+'for f in *; do echo "$f"; done'
+assert.equal(plan(long).script,long)
 const loop = stripTypeScriptTypes(read('ToolLoop').replace(/^export /gm,''))
 const Loop=Function(loop+';return ToolLoop')()
 const methods = section('async dispatchStep','private async manageFolder') +
@@ -30,11 +29,6 @@ function start(reply, external=false, translate=false) {
   const probe={
     report:()=>translate?'\n\nChecking files now':'',
     start:(dir,kind,ca,text)=>{ if(kind===9){t.translated=text;reply='Codex 回复\n正在检查文件'}if(kind===8){t.sent=JSON.parse(text);reply='Codex 回复\\n完成'}return ''}, poll:()=>reply, stop:()=>{},
-    term(op,dir,script) {
-      if(op==='poll') return t.chunk
-      t.calls.push([op,script])
-      return ''
-    },
     auditFiles(dir,event,id) {t.events.push([event,id]);return ''}
   }
   class Lease {
@@ -44,6 +38,10 @@ function start(reply, external=false, translate=false) {
   const Test=Page(probe,{access:async()=>true},Lease,
     {getCertificateStorePath:()=>'/system',CertType:{}},fn=>{t.poll=fn;return 1},()=>{},()=> '',()=>1,()=>{})
   t.p=Object.assign(new Test(),{
+    shell:{
+      start:async(id,script)=>{t.calls.push(['start',script])},
+      poll:async()=>t.chunk,stop:()=>t.calls.push(['stop'])
+    },
     autoTranslate:translate,action:-1,generation:0,loop:new Loop(),toolOutput:'',pageScroll:{scrollEdge(){}},useFolder:external,
     folder:{root:()=>'/test',run:async()=>{t.reads++;return 'ok:file'}},
     getUIContext:()=>({getHostContext:()=>({filesDir:'/test'}),showAlertDialog:d=>{t.dialog=d}})
@@ -78,11 +76,11 @@ assert.equal(t.dialog,undefined)
 assert.deepEqual(t.calls,[['start',safe]])
 assert.equal(t.starts,1)
 assert.deepEqual(t.events,[[0,15],[6,15]])
-t.chunk='run:workspace\n'
-t.poll()
+t.chunk={code:-1,out:'workspace\n',err:''}
+await t.poll()
 assert.match(t.p.status,/workspace/)
-t.chunk='0:'
-t.poll()
+t.chunk={code:0,out:'',err:''}
+await t.poll()
 assert.equal(JSON.parse(t.sent.history[0].result).stdout,'workspace\n')
 t.poll()
 assert.equal(t.releases,1)
@@ -98,22 +96,14 @@ t=start(terminal(safe))
 t.p.stop()
 await flush()
 assert.equal(t.starts,1)
-const write='write note.txt hello\ncat note.txt'
-t=start(terminal(write))
+t=start(terminal('cat ../outside'))
 await flush()
-assert.ok(t.dialog.message.includes(write))
-assert.equal(t.calls.length,0)
-t.dialog.primaryButton.action()
-t.dialog.secondaryButton.action()
-await flush()
-assert.equal(t.calls.length,0)
-t=start(terminal(write))
-await flush()
-t.dialog.secondaryButton.action()
-await flush()
-assert.deepEqual(t.calls,[['startWrite',write]])
-assert.deepEqual(t.events.at(-1),[4,15])
-for(const reply of ['Codex 回复\nterminal:{"script":"ls"}',terminal('touch a\nunknown'),terminal('cat ../file'),'step:{}']) {
+t.chunk={code:126,out:'',err:'blocked'}
+await t.poll()
+assert.equal(JSON.parse(t.sent.history[0].result).exit_code,126)
+assert.equal(JSON.parse(t.sent.history[0].result).stderr,'blocked')
+assert.equal(t.sent.final_only,true)
+for (const reply of ['Codex 回复\nterminal:{"script":"ls"}',terminal('echo\0x'),'step:{}']) {
   t=start(reply)
   await flush()
   assert.equal(t.calls.length,0)
@@ -130,7 +120,7 @@ for(const [action,external] of [['create',false],['read',true]]) {
   assert.ok(t.dialog)
   assert.equal(t.reads,0)
 }
-console.log('PASS chat routing, full-plan checks, approval, stream, cancellation, release, files and reply isolation')
+console.log('PASS chat routing, script transport, approval, stream, cancellation, release, files and reply isolation')
 assert.equal(plan('ls | grep txt | sort | head 2').error,'')
 const history=new Loop()
 history.begin('test')

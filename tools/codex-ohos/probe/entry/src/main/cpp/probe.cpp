@@ -129,7 +129,7 @@ napi_value Start(napi_env env, napi_callback_info info)
     size_t count = 4, len = 0;
     napi_value args[4];
     char dir[1024]{}, ca[1024]{};
-    std::vector<char> input(196609);
+    std::vector<char> input(1048577);
     int32_t action = -1;
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         napi_get_value_string_utf8(env, args[0], dir, sizeof(dir), &len) != napi_ok ||
@@ -214,7 +214,6 @@ napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor props[] = {
         {"file", nullptr, localtools::File, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"term", nullptr, localtools::Term, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"auditFiles", nullptr, AuditFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"report", nullptr, Report, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -222,7 +221,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"devicePrompt", nullptr, DevicePrompt, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 8, props);
+    napi_define_properties(env, exports, 7, props);
     return exports;
 }
 napi_module module = {1, 0, nullptr, Init, "swaiprobe", nullptr, {nullptr}};

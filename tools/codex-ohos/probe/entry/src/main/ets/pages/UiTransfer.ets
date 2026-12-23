@@ -4,7 +4,7 @@ import { abilityAccessCtrl, common, wantAgent } from '@kit.AbilityKit'
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit'
 import { notificationManager } from '@kit.NotificationKit'
 import { BusinessError } from '@kit.BasicServicesKit'
-import probe from 'libswaiprobe.so'
+import { ShellVm } from './ShellVm'
 import uiHost from 'libswaiui.so'
 
 // One in-flight start/stop per ability. A late grant after cancellation must
@@ -26,9 +26,9 @@ export class UiTransfer {
   }
 
   static shutdown(): void {
+    ShellVm.shutdown()
     if (UiTransfer.current) {
-      if (UiTransfer.current.terminal) probe.term('stop', '', '')
-      else uiHost.stop()
+      if (!UiTransfer.current.terminal) uiHost.stop()
       UiTransfer.current.release()
     }
   }
@@ -124,7 +124,7 @@ export class UiTransfer {
       this.watchdog = setTimeout(() => {
         if (!this.active || this.stopping) return
         uiHost.mark(22)
-        if (this.terminal) probe.term('stop', '', '')
+        if (this.terminal) ShellVm.shutdown()
         else uiHost.stop()
         this.release()
       }, 337000)
