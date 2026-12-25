@@ -9,7 +9,6 @@ import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import { ToolLoop, sensitive } from './ToolLoop'
 import { limitsText, usageText } from './Usage'
-import { readBuddy } from './Buddy'
 import { ShellVm } from './ShellVm'
 import { commandPlan } from './CommandPlan'
 import { Folder, ToolArgs, localMinute, validateTool, calendarTask } from './LocalTools'
@@ -136,26 +135,6 @@ struct Index {
   @State usage: string = '尚无请求用量'
   @State quotaOpen: boolean = false
 
-  @State buddy: string = '离线'
-  @State buddyOpen: boolean = false
-  private expiry: number = -1
-
-  private async refreshBuddy(): Promise<void> {
-    const ctx = this.getUIContext().getHostContext()
-    if (!ctx || this.buddy === '读取中') return
-    clearTimeout(this.expiry)
-    this.buddy = '离线'
-    if (probe.auditFiles(ctx.filesDir, 0, 20)) return
-    this.buddy = '读取中'
-    try {
-      this.buddy = await readBuddy()
-    } catch {
-      this.buddy = '离线 · 串口读取失败'
-    }
-    probe.auditFiles(ctx.filesDir, this.buddy.startsWith('在线') ? 1 : 2, 20)
-    this.expiry = setTimeout(() => { this.buddy = '离线 · 请刷新' }, 10000)
-  }
-
   @State autoTranslate: boolean = true
   @State original: boolean = false
   @State translation: string = ''
@@ -188,7 +167,7 @@ struct Index {
       }
       if (ticket !== this.generation) return
       if (step.name === 'terminal') this.acceptTerminal(step.args)
-      else this.approveTool(false, step.args, true)
+      else this.approveTool(step.name === 'calendar', step.args, true)
     } catch {
       if (ticket === this.generation) this.finish('请求无效、重复或含敏感字段，已停止')
     }
@@ -310,16 +289,16 @@ struct Index {
       this.finish('日志不可用，未执行')
       return
     }
-    const detail = calendar ? '系统默认日历 · 应用可见日程 · 本地时间\n' + (create ? a.title + '\n' : '') + a.start + ' — ' + a.end :
+    const detail = (calendar ? '系统默认日历 · 应用可见日程 · 本地时间\n' + (create ? a.title + '\n' : '') + a.start + ' — ' + a.end :
       this.folder.root(ctx, external) + '/' + a.path + ((remove || replace) ? '\n原始请求：' + intent : '') +
       (remove ? '\n仅移入同级隐藏备份目录，不永久清除。' : replace ? '\n原件移入同级备份，替换为以下内容\n' + a.content :
-        create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '') +
-      (this.loop.current ? '\n本次任务将把截断的结果发回 Codex。' : '') +
+        create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '')) +
+      (this.loop.current ? '\n本次任务会将结果发给 Codex，过长内容截断。' : '') +
       (debug ? '\n若直接读取失败，允许通过已连接的本机无线调试只读此文件。' : '')
     const name = calendar ? (create ? '创建一条日程' : '查询日程') :
       (remove ? '删除单个文件并备份' : replace ? '覆盖单个文件并备份' : create ? '新建一个文件' : a.action === 'list' ? '列目录' : '只读文本')
     this.status = '等待批准 · ' + name
-    const unattended = automatic && !calendar && !external && !create
+    const unattended = automatic && !calendar && !external && !replace && !remove
     const run = async (): Promise<void> => {
       if (ticket !== this.generation || this.action === 13) return
       this.action = 13
@@ -333,6 +312,11 @@ struct Index {
       this.pageScroll.scrollEdge(Edge.Top)
       const alive = (): boolean => ticket === this.generation
       try {
+        if (!calendar && !external && !await fs.access(ctx.filesDir + '/workspace')) {
+          if (!alive()) return
+          await fs.mkdir(ctx.filesDir + '/workspace')
+        }
+        if (!alive()) return
         const result = calendar ? await calendarTask(ctx, a, alive) :
           await this.folder.run(ctx, external, a, debug, alive)
         if (alive()) this.completeTool(result)
@@ -391,7 +375,7 @@ struct Index {
     this.status = '等待本次终端审批'
     this.getUIContext().showAlertDialog({
       title: '在隔离 Shell 中运行？',
-      message: '工作区只读快照，临时文件仅本次有效，不联网。\n' + script,
+      message: '工作区可新建并保存文本。覆盖、删除和外部目录请用 files 逐项审批。\n' + script,
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => {
         if (ticket !== this.generation) return
@@ -427,7 +411,7 @@ struct Index {
         this.completeTool(failure)
         return
       }
-      const heading = '工作区终端 · BusyBox ash · 临时快照\n'
+      const heading = '工作区终端 · BusyBox ash\n'
       this.status = heading + '正在运行…'
       const deadline = Date.now() + 30000
       let output = ''
@@ -480,7 +464,7 @@ struct Index {
     try {
       this.folder.load(ctx as common.UIAbilityContext)
       this.folderName = this.folder.root(ctx as common.UIAbilityContext, true)
-      this.useFolder = !!this.folderName
+      this.useFolder = false
       const saved = dataPreferences.getPreferencesSync(ctx, { name: 'ui_settings' }).getSync('keep', 'location')
       if (saved === 'off' || saved === 'dataTransfer') this.keepMode = String(saved)
     } catch { this.status = '未恢复目录或保活设置，请检查授权' }
@@ -968,13 +952,13 @@ struct Index {
     const bundle = this.target
     const digit = this.uiPrompt.trim().match(/^(?:请)?点(?:击|一下)?\s*(?:数字)?\s*([0-9])[。！!]?$/)
     const text = kind === 5 ? '目标应用包名：' + bundle + '\n仅操作此应用。用户指令：' + this.uiPrompt.trim() :
-      kind === 3 ? (this.useFolder ? '当前 files 指向用户授权目录，terminal 仅限沙箱工作区。\n' : '') +
-        this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
+      kind === 3 ? '手机本地时间 ' + localMinute(new Date()) + '。files 当前为' +
+        (this.useFolder ? '选择器授权目录' : '沙箱工作区') + '，terminal 仅限沙箱工作区。\n' + this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
     if (!text || this.action >= 0) return
     this.getUIContext().showAlertDialog({
       title: '发送给 OpenAI？',
       message: kind === 5 ? text + '\n本次只发送包名和指令。文字点击的节点摘要另行审批。禁止输入凭据。' :
-        kind === 3 ? text + '\n允许本任务最多 8 步自动执行并将截断的终端和文件结果发给 OpenAI。Shell 只读工作区文本快照，临时修改不保留。勿操作敏感数据。写入、删除及授权目录逐次审批。' + (this.autoTranslate ? '英文摘要和已回传的输出最多另用一次订阅翻译。' : '') : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
+        kind === 3 ? text + '\n最多 8 步，向 OpenAI 回传工具结果，长输出截断。允许沙箱读取和新建。日历、覆盖、删除及外部目录逐次审批。请勿发送敏感信息。' + (this.autoTranslate ? '英文摘要和已回传的输出最多另用一次订阅翻译。' : '') : text + '\n仅在模型调用 files 后读取文件名。结果留在手机。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认发送', action: () => {
         if (kind === 5) {
@@ -1153,19 +1137,12 @@ struct Index {
           Text(this.quota).width('100%').fontColor('#143B55')
           Text(this.usage).width('100%').fontSize(14)
         }
-        Button('GPT 大小姐 · 小桶 ' + this.buddy).width('100%')
-          .onClick(() => { this.buddyOpen = !this.buddyOpen })
-        if (this.buddyOpen) {
-          Text('用 OTG 只连接小桶。读取串口 INFO，结果有效 10 秒。')
-          Button('确认仅连接小桶，读取 USB').enabled(this.buddy !== '读取中')
-            .onClick(() => { this.refreshBuddy() })
-        }
         if (this.mounted) {
           Text('切换保留 DSH 会话。如需停止两个引擎，请点全部停止。').fontSize(13)
           Button('全部停止').backgroundColor('#A33232').onClick(() => this.stopAll())
         }
         Text('Codex 本地核心').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#152B39')
-        Text('最多 8 步 · 结果回传 Codex，写入前审批')
+        Text('优先后台执行 · 终端、文件和日历')
           .fontSize(16).lineHeight(24).fontColor('#465E6B')
         if (this.status.startsWith('设备码 POST') && this.pageCheck.length > 0) {
           Text(this.pageCheck).fontSize(14).lineHeight(20).fontColor('#465E6B')
@@ -1207,7 +1184,7 @@ struct Index {
         if (this.code.length > 0) {
           Text(this.code).fontSize(18).fontWeight(FontWeight.Bold).lineHeight(28).fontColor('#152B39')
         }
-        TextArea({ text: this.message, placeholder: '例如：显示工作区路径，等两秒，再列出文件' }).maxLength(1000)
+        TextArea({ text: this.message, placeholder: '例如：列出工作区文件，按类型统计数量' }).maxLength(1000)
           .height(90).fontSize(16).backgroundColor('#FFFFFF').enabled(this.action < 0)
           .onChange((value: string) => { this.message = value })
         Text('终端 · 沙箱 workspace  /  文件 · ' + (this.useFolder ? '已授权目录' : '沙箱 workspace'))
@@ -1242,7 +1219,7 @@ struct Index {
               .enabled(this.action < 0).onClick(() => { this.debugRead = !this.debugRead })
           }
           Text('本机终端 · 仅沙箱 workspace').fontSize(18).fontWeight(FontWeight.Bold)
-          Text('BusyBox ash · 25 秒 · 禁网。只读工作区文本快照（每目录前 100 项，单文件 64 KiB，敏感文件跳过）。临时文件随脚本结束失效。持久写入请用 files。').fontSize(14)
+          Text('BusyBox ash · 离线执行，限时 25 秒。工作区可新建目录和文本文件。覆盖、删除和访问授权目录请用 files 逐项审批。').fontSize(14)
           TextArea({ text: this.command }).height(110).maxLength(8192).enabled(this.action < 0)
             .onChange((v: string) => { this.command = v })
           Text('与 UI 共用任务保活 · ' + (this.keepMode === 'location' ? '模拟定位（需定位授权）' :

@@ -39,7 +39,7 @@ export class ToolLoop {
   accept(payload: string): ToolStep {
     const step = JSON.parse(payload) as ToolStep
     if (this.finalOnly || !this.goal || this.current || this.steps.length >= 8 || !step.id ||
-      typeof step.args !== 'string' || !['terminal','files'].includes(step.name) ||
+      typeof step.args !== 'string' || !['terminal','files','calendar'].includes(step.name) ||
       this.steps.some((s: ToolStep) => s.id === step.id) || sensitive(step.args)) throw new Error('invalid')
     this.current = step
     return step
@@ -48,9 +48,14 @@ export class ToolLoop {
   record(stdout: string, stderr: string, code: number): string {
     const step = this.current
     if (!step || Date.now() >= this.deadline || sensitive(stdout) || sensitive(stderr)) return ''
+    // The VM already caps both channels. Preserve that exact output, including error context.
+    const terminal = step.name === 'terminal'
+    const out = terminal ? stdout : stdout.slice(0, 8192)
+    const err = terminal ? stderr : stderr.slice(0, 8192)
     const output: ToolOutput = {
-      stdout: stdout.slice(0, 2400), stderr: stderr.slice(0, 500), exit_code: code,
-      truncated: stdout.length > 2400 || stderr.length > 500 || stdout.includes('[输出已截断]') || stderr.includes('[输出已截断]')
+      stdout: out, stderr: err, exit_code: code,
+      truncated: out.length < stdout.length || err.length < stderr.length ||
+        out.includes('[输出已截断]') || err.includes('[输出已截断]')
     }
     step.result = JSON.stringify(output)
     this.steps.push(step)
