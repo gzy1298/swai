@@ -7,6 +7,7 @@
   const MiB = 1024 * 1024
   class Blocked extends Error {}
   class Limit extends Error {}
+  class ExportFailure extends Error {}
   const reject = () => { throw new Blocked() }
   const requireSpace = ok => { if (!ok) throw new Limit() }
 
@@ -112,6 +113,50 @@
     return { fs, fixed }
   }
 
+  // Only materialize new entries after a successful exit, never a live mount.
+  // Walk breadth-first so every new parent is created before its children.
+  function additions(fs, fixed) {
+    const dirs = [root]
+    const entries = []
+    const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true})
+    let remaining = 65536
+    for (const dir of dirs) {
+      for (const name of fs.readdirSync(dir)) {
+        const full = dir + '/' + name
+        const stat = fs.statSync(full)
+        const folder = isDir(stat.mode)
+        if (folder) dirs.push(full)
+        if (fixed.has(full)) continue
+        const path = full.slice(root.length + 1)
+        if (entries.length >= 16 || stat.size > 16384 || stat.size > remaining) {
+          throw new ExportFailure('工作区每次最多新建 16 项，单文件限 16 KiB，合计限 64 KiB。')
+        }
+        if (!name || name.trim() !== name || name.startsWith('.') ||
+            /[\\/:*?\x00-\x1f\x7f\ufffd\u202a-\u202e\u2066-\u2069]/.test(name) ||
+            /auth\.json|credential|token|id_rsa|id_ed25519|\.pem|\.p12|\.key|password|cookie|secret/i.test(name) ||
+            path.length > 512 || path.split('/').length > 16 ||
+            encoder.encode(name).length > 255 || encoder.encode(path).length > 1024) reject()
+        let content = ''
+        if (!folder) {
+          if ((stat.mode & 0o170000) !== S_IFREG || stat.nlink !== 1) reject()
+          remaining -= stat.size
+          const bytes = new Uint8Array(stat.size)
+          fs.readSync(full, bytes, 0, stat.size)
+          try {
+            content = decoder.decode(bytes)
+          } catch {
+            throw new ExportFailure('仅能保存 UTF-8 文本。')
+          }
+          if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) {
+            throw new ExportFailure('文本含二进制控制字符。')
+          }
+        }
+        entries.push({path, dir:folder, content})
+      }
+    }
+    return entries
+  }
+
   class Workspace extends WasiShim {
     constructor(options, fixed) {
       super(options)
@@ -195,6 +240,7 @@
     self.onmessage = null
     const out = channel('out'), err = channel('err')
     let code = 0
+    let created = []
     try {
       const { script, wasm, files } = data
       if (typeof script !== 'string' || !script.trim() || script.includes('\0')) reject()
@@ -208,18 +254,23 @@
       },fixed)
       const instance = new WebAssembly.Instance(boundedModule(wasm), guest.imports())
       guest.bindMemory(instance.exports.memory)
-      instance.exports._start()
-    } catch (e) {
-      if (e instanceof WasiExit) code = e.code & 255
-      else {
-        code = e instanceof Blocked ? 126 : 125
-        err.write(encoder.encode(e instanceof Blocked ?
-          '已拦截越界访问、删除、链接或改写原文件。请走 files 单项审批，禁止批量删除。\n' :
-          e instanceof Limit ? 'Shell 资源超限，已停止。\n' : 'Shell 虚拟机启动失败或异常退出。\n'))
+      try {
+        instance.exports._start()
+      } catch (e) {
+        if (!(e instanceof WasiExit)) throw e
+        code = e.code & 255
       }
+      if (code === 0) created = additions(fs, fixed)
+    } catch (e) {
+      code = e instanceof Blocked ? 126 : 125
+      let message = 'Shell 虚拟机启动失败或异常退出。'
+      if (e instanceof Blocked) message = '已拦截越界访问、受限路径、删除、链接或改写原文件。请走 files 单项审批，禁止批量删除。'
+      if (e instanceof Limit) message = 'Shell 资源超限，已停止。'
+      if (e instanceof ExportFailure) message = '未写入工作区。' + e.message
+      err.write(encoder.encode(message + '\n'))
     }
     out.finish()
     err.finish()
-    self.postMessage({code})
+    self.postMessage({code,created})
   }
 })()

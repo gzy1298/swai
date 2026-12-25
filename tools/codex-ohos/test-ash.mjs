@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { Worker } from 'node:worker_threads'
+import { stripTypeScriptTypes } from 'node:module'
 import { workerSource } from './ash/bundle.mjs'
 
 const dir = process.env.WASI_SH_DIR
@@ -25,12 +26,13 @@ function run(script, snapshot=files, binary=wasm) {
   const worker = {postMessage:msg=>messages.push(msg)}
   init(worker)
   worker.onmessage({data:{script,files:snapshot,wasm:binary}})
-  const {code} = messages.pop()
+  const {code,created} = messages.pop()
   assert.ok(Number.isInteger(code),script)
+  if(code !== 0) assert.deepEqual(created, [],script)
   const out = messages.map(m=>m.out || '').join('')
   const err = messages.map(m=>m.err || '').join('')
   for (const text of [out,err]) assert.ok(Buffer.byteLength(text)<=8192)
-  return {code,out,err,count:messages.length}
+  return {code,out,err,created,count:messages.length}
 }
 
 const failed = run('cat in/missing')
@@ -42,7 +44,23 @@ const fixed = run('sum() { awk \'{s+=$1} END {print s}\'; }\n' +
 assert.equal(fixed.code,0)
 assert.equal(fixed.out,'16\n你好\n/workspace\n')
 assert.equal(fixed.err,'checked\n')
+assert.deepEqual(fixed.created,[{path:'scratch',dir:false,content:'4\n10\n2\n'}])
+assert.equal(run('cat scratch',[...files,...fixed.created]).out,'4\n10\n2\n')
 assert.notEqual(run('cat scratch').code,0)
+const nested = run('mkdir -p out/sub; echo 好 > out/sub/a; echo ok >> out/sub/a; touch out/empty')
+assert.equal(nested.code,0)
+assert.equal(nested.created.length,4)
+assert.equal(nested.created[0].path,'out')
+assert.equal(run('cat out/sub/a',nested.created).out,'好\nok\n')
+assert.equal(run('echo no >out/sub/a',nested.created).code,126)
+assert.equal(run('echo checked >old; exit 2').code,2)
+for (const script of ['echo X >.hidden','echo X >auth.json','mkdir .ssh','echo X >"x*"', 'echo X >"x?"']) {
+  assert.equal(run(script).code,126,script)
+}
+for(const script of ['for i in $(seq 17); do touch "item$i"; done', 'seq 6000 > large',
+  "printf '\\377' > bad", "printf '\\000' > binary"]) {
+  assert.equal(run(script).code,125,script)
+}
 assert.equal(run('echo ok >/dev/null; cat </dev/null; exit 7').code,7)
 assert.equal(run('x=0\n'+'x=$((x+1))\n'.repeat(24)+'echo "$x"').out,'24\n')
 assert.equal(run('unknown_cmd').code,127)
@@ -90,4 +108,40 @@ try {
 } finally {
   await worker.terminate()
 }
-console.log('PASS actual BusyBox ash: failure + corrected script, loops, redirects, streams, cancellation, snapshot isolation, WASI refusals, truncation and memory limits')
+// Exercise the real ArkTS ingestion boundary without touching any device or
+// files. Guest metadata remains untrusted, even for a successful exit.
+const page = name => readFileSync(new URL('probe/entry/src/main/ets/pages/'+name+'.ets',import.meta.url),'utf8')
+const compile = name => stripTypeScriptTypes(page(name).replace(/^import .*$/gm,'')
+  .replace(/^@Concurrent$/gm,'').replace(/^export /gm,''))
+const saved = new Map()
+let canceled = false
+const taskpool = {Task:{isCanceled:()=>canceled}}
+const probe = {
+  file(root,path,op,data) {
+    assert.equal(root,'/sandbox/workspace')
+    assert.ok(op==='create' || op==='mkdir')
+    if (saved.has(path)) return 'err:文件已存在，未覆盖'
+    saved.set(path,op==='mkdir'?null:data)
+    if(path==='cancel') canceled=true
+    return 'ok:'
+  }
+}
+const util = {TextEncoder:class {
+  encodeInto(value){return Buffer.from(value)}
+}}
+const save = Function('taskpool','probe','util',compile('ToolLoop')+'\n'+compile('ShellVm')+
+  '\nreturn persist')(taskpool,probe,util)
+const persist = entries => save('/sandbox/workspace',entries)
+assert.equal(persist(nested.created),'')
+assert.equal(saved.get('out/sub/a'),'好\nok\n')
+assert.match(persist([{path:'out/sub/a',dir:false,content:'changed'}]),/未覆盖/)
+assert.equal(saved.get('out/sub/a'),'好\nok\n')
+const fresh = {path:'fresh',dir:false,content:'hello'}
+for(const invalid of [{...fresh,path:'../x'}, {...fresh,path:'.hidden'}, {...fresh,path:'/data/private'},
+  {...fresh,path:'bad',content:'密钥:测试'}, {...fresh,path:'bad',content:'☀'.repeat(6000)}]) {
+  assert.match(persist([fresh,invalid]),/未保存/)
+  assert.ok(!saved.has('fresh'))
+}
+assert.match(persist([{...fresh,path:'cancel'},fresh]),/已停止/)
+assert.ok(!saved.has('fresh'))
+console.log('PASS BusyBox ash, workspace creation and conflicts, blocking, cancellation, truncation and streams')
