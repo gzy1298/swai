@@ -83,6 +83,11 @@ interface UiRequest {
   text: string
 }
 
+interface PendingUi {
+  bundle: string
+  instruction: string
+}
+
 @Entry
 @Component
 struct Index {
@@ -108,6 +113,7 @@ struct Index {
   private browserTimer: number = -1
   private localOrigin: string = ''
   @State uiVisible: boolean = false
+  @State uiQueue: PendingUi[] = []
   @State port: string = ''
   @State target: string = 'com.huawei.hmos.calculator'
   @State connected: boolean = false
@@ -520,6 +526,27 @@ struct Index {
     }, 300)
   }
 
+  private deferUi(): void {
+    const instruction = this.uiPrompt.trim()
+    const bundle = this.target.trim()
+    if (!this.validTarget(bundle) || !instruction || sensitive(instruction)) {
+      this.status = '请核对目标包名并移除敏感信息'
+    } else if (this.uiQueue.length >= 8) {
+      this.status = '已有 8 条待办，请先处理或取消'
+    } else if (this.uiQueue.some((u: PendingUi) => u.bundle === bundle && u.instruction === instruction)) {
+      this.status = '此操作已在待办中'
+    } else {
+      this.uiQueue.push({bundle: bundle, instruction: instruction})
+      this.status = '已暂存到本次会话。空闲时从待办发起，逐条批准并切到目标应用。'
+    }
+    this.pageScroll.scrollEdge(Edge.Top)
+  }
+
+  private validTarget(bundle: string): boolean {
+    return /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(bundle) && bundle.length <= 128 &&
+      bundle !== 'com.gzy1298.swaicodexprobe' && bundle !== 'com.shuwei.shellbridge'
+  }
+
   private proposeUi(): void {
     this.pageScroll.scrollEdge(Edge.Top)
     if (uiHost.state() !== 'connected') {
@@ -527,8 +554,7 @@ struct Index {
       this.status = '请先连接本机无线调试'
       return
     }
-    if (!/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(this.target) ||
-      this.target === 'com.gzy1298.swaicodexprobe' || this.target === 'com.shuwei.shellbridge') {
+    if (!this.validTarget(this.target) || sensitive(this.uiPrompt)) {
       this.status = '请填写其他应用的包名'
       return
     }
@@ -650,7 +676,7 @@ struct Index {
         }
       }, 250)
     }
-    this.status = '请确认本次 UI 操作'
+    this.status = '需要前台操作 ' + bundle + '。' + spec + ' 批准后请自行切换，前台包名不符会停止。'
     this.getUIContext().showAlertDialog({
       title: '批准本次操作？',
       message: bundle + '\n' + spec + '\n' + warning +
@@ -950,7 +976,8 @@ struct Index {
 
   private confirmTurn(kind: number): void {
     const bundle = this.target
-    const digit = this.uiPrompt.trim().match(/^(?:请)?点(?:击|一下)?\s*(?:数字)?\s*([0-9])[。！!]?$/)
+    const instruction = this.uiPrompt.trim()
+    const digit = instruction.match(/^(?:请)?点(?:击|一下)?\s*(?:数字)?\s*([0-9])[。！!]?$/)
     const text = kind === 5 ? '目标应用包名：' + bundle + '\n仅操作此应用。用户指令：' + this.uiPrompt.trim() :
       kind === 3 ? '手机本地时间 ' + localMinute(new Date()) + '。files 当前为' +
         (this.useFolder ? '选择器授权目录' : '沙箱工作区') + '，terminal 仅限沙箱工作区。\n' + this.message.trim() : '请调用 files 列出本应用的 Download 目录。'
@@ -964,6 +991,9 @@ struct Index {
         if (kind === 5) {
           this.requestedDigit = digit ? digit[1] : ''
           this.approvedBundle = bundle
+          if (this.uiQueue) {
+            this.uiQueue = this.uiQueue.filter((u: PendingUi) => u.bundle !== bundle || u.instruction !== instruction)
+          }
           this.uiLog = ''
           uiHost.mark(14)
         }
@@ -1105,7 +1135,8 @@ struct Index {
 
   private stop(): void {
     const partial = this.action === 15 && this.status.startsWith('工作区终端') ? this.status + '\n' : ''
-    const warning = this.writing ? '。已提交的写入无法撤回，请核对结果' : ''
+    const warning = this.action === 15 ? '。已经保存的新文件会保留' :
+      this.writing ? '。已提交的写入无法撤回，请核对结果' : ''
     if (this.toolId) this.logTool(3)
     if (this.action === 15) this.shell.stop()
     if ((this.action >= 6 && this.action <= 10) || (this.action === 13 && this.debugRead && this.toolId === 12)) {
@@ -1149,6 +1180,23 @@ struct Index {
         }
         Text(this.status).fontSize(16).lineHeight(24).fontColor('#143B35').padding(16).width('100%')
           .backgroundColor('#E1F2EA').borderRadius(16)
+        if (this.uiQueue.length > 0) {
+          Text('等待空闲 · 需切到目标应用').fontSize(16).fontWeight(FontWeight.Bold)
+          ForEach(this.uiQueue, (item: PendingUi) => {
+            Text(item.bundle + '\n' + item.instruction).fontSize(14).width('100%')
+            Row({ space: 10 }) {
+              Button('现在核对').onClick(() => {
+                this.target = item.bundle
+                this.uiPrompt = item.instruction
+                this.proposeUi()
+              })
+              Button('取消待办').onClick(() => {
+                this.uiQueue = this.uiQueue.filter((u: PendingUi) =>
+                  u.bundle !== item.bundle || u.instruction !== item.instruction)
+              })
+            }.enabled(this.action < 0)
+          })
+        }
         if (this.toolOutput) {
           if (this.translation) {
             Text('中文译文 · 仅翻译公开摘要和已回传片段，最多 5000 字').fontSize(13)
@@ -1268,6 +1316,8 @@ struct Index {
           Text('每次仅一步。可请求截图、控件树、点击、滑动或输入。输入「点9」即可按文字定位。').fontSize(14)
           TextArea({ text: this.uiPrompt }).height(80).maxLength(500).enabled(this.action < 0)
             .onChange((v: string) => { this.uiPrompt = v })
+          Button('留到空闲时处理').width('100%').enabled(this.action < 0)
+            .onClick(() => this.deferUi())
           Button('请 Codex 调用 UI').width('100%').backgroundColor('#143B55')
             .enabled(this.action < 0 && this.uiPrompt.trim().length > 0).onClick(() => this.proposeUi())
           Row({ space: 8 }) {
