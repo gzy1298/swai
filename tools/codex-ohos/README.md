@@ -1,6 +1,14 @@
 # Codex 的 OHOS 进程内适配
 
-**v0.8.0 构建前请先[准备隔离 Shell](ash/README.md)**，设置 WASI_SH_DIR 后再执行 New-Probe.ps1。下文 v0.6 系列的命令限制仅记录历史版本。主聊天现可连续调用真实 BusyBox ash 与 files，终端的临时修改不自动写回。
+**v0.9.0 构建前请先[准备隔离 Shell](ash/README.md)**，设置 WASI_SH_DIR 后再执行 New-Probe.ps1。后文旧版本小节保留当时的构建和验证记录。当前功能与限制见[对照表](FEATURES.md)。
+
+- Codex 优先在后台依次调用 terminal、files、calendar。每轮最多 8 步或 5 分钟。终端回传两路各 8 KiB 以内的输出、退出码和截断标志。错误可以反馈给下一步。超时、越界或连续两次失败只允许总结。每次成功运行可排他保存小型新文本和目录。已有文件用 files 逐项审批后操作。
+- 选择器授权范围只对 files 生效。重启后默认回到沙箱，用户点「使用授权目录」才在有效授权内继续。日历、外部目录、删除和覆盖都要核准。删除限单个文件，仅移到同级隐藏备份目录。
+- 跨应用操作留在独立 UI 面板。可以暂存 8 条待办。空闲时逐项发起并批准，用户自己切换目标，前台包名不符就停。应用不会抢前台。
+- DSH 仍用包内 Node 和原有 HOME。启动时把适配插件装入版本化运行时，工具使用独立的匿名套接字。工具调用需留在 DSH 页面批准，离开后旧请求失效。DSH 的工作区为 dsh-workspace/workspace，不能借用 Codex 的选择器授权。不同引擎仍在同一应用进程，任意第三方 Node 插件不在 WASI 隔离范围内。
+- 额度面板只展示官方返回的数据。自动翻译仅处理公开摘要及已回传的工具片段，可展开原文，最多另用一次订阅请求。不要在工具中放入凭据。
+
+本机测试使用 Node 26。设置 SWAI_DSH_RUNTIME 指向打包前的 mobile 目录，里面应含 node_modules。运行 test-terminal-chat.mjs、test-ash.mjs、test-dsh-bridge.mjs、test-local-tools.mjs、test-ui-actions.mjs 和 test-ui-node.mjs。模拟模型和设备接口的测试不能证明真机联网或数据持久化成功。
 
 补丁对应 [openai/codex 的 6d54857](https://github.com/openai/codex/tree/6d5485746bb95778e985fd7045971805cf0fa73e)，目标为 `aarch64-unknown-linux-ohos`。请在该版本的独立源码目录和开发分支上应用一次。保留上游 Apache-2.0 许可和版权声明。
 
