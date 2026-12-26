@@ -19,16 +19,16 @@ assert.equal(plan(long).script,long)
 const loop = stripTypeScriptTypes(read('ToolLoop').replace(/^export /gm,''))
 const Loop=Function(loop+';return ToolLoop')()
 const methods = section('async dispatchStep','private async manageFolder') +
-  section('approveTool','aboutToAppear') + section('releaseTransfer','private async checkNetwork') +
+  section('handleDsh','private async launch') + section('approveTool','aboutToAppear') + section('releaseTransfer','private async checkNetwork') +
   section('readReport','aboutToDisappear')
 const Page = Function('probe','fs','UiTransfer','certificateManager','setInterval','clearInterval','validateTool','setTimeout','clearTimeout',
   stripTypeScriptTypes(read('Usage').replace(/^export /gm,''))+'\n'+loop+'\n'+planner+'\n'+stripTypeScriptTypes('class Chat {\n'+methods+'\n}')+';return Chat')
 const flush = () => new Promise(r=>setImmediate(r))
-function start(reply, external=false, translate=false) {
+function start(reply, external=false, translate=false, followup) {
   const t={calls:[],events:[],starts:0,releases:0,reads:0}
   const probe={
     report:()=>translate?'\n\nChecking files now':'',
-    start:(dir,kind,ca,text)=>{ if(kind===9){t.translated=text;reply='Codex 回复\n正在检查文件'}if(kind===8){t.sent=JSON.parse(text);reply='Codex 回复\\n完成'}return ''}, poll:()=>reply, stop:()=>{},
+    start:(dir,kind,ca,text)=>{ if(kind===9){t.translated=text;reply='Codex 回复\n正在检查文件'}if(kind===8){t.sent=JSON.parse(text);reply=followup ? followup(t.sent) : 'Codex 回复\n完成'}return ''}, poll:()=>reply, stop:()=>{},
     auditFiles(dir,event,id) {t.events.push([event,id]);return ''}
   }
   class Lease {
@@ -148,3 +148,82 @@ redacted.begin('test')
 redacted.accept(JSON.stringify({name:'terminal',id:'redact',args:'{}'}))
 assert.equal(redacted.record('password=example','',0),'')
 console.log('PASS tool output replay, error budget, pipeline and sensitive output stop')
+
+// Exercise switching with a real page controller. Keep separate folder and
+// status objects. A stale request must not start when Codex is in front.
+t=start('Codex 回复\n我的上一条回复',true)
+const original=t.p.status
+const returns=[]
+let dshReads=0
+t.p.dsh=true
+t.p.ready=true
+t.p.bridge={reply:(...args)=>returns.push(args),stop(){}}
+t.p.dshFolder={root:()=>'/dsh/workspace',run:async()=>{dshReads++;return 'ok:独立目录'}}
+const fileRequest={tool:'files',id:'a',args:JSON.stringify({action:'list',path:'',content:''})}
+t.p.handleDsh(fileRequest)
+assert.match(t.dialog.message,/\/dsh\/workspace/)
+assert.match(t.dialog.message,/DSH/)
+assert.doesNotMatch(t.dialog.message,/Codex/)
+assert.equal(dshReads,0)
+t.dialog.secondaryButton.action()
+await flush()
+assert.equal(dshReads,1)
+assert.equal(t.reads,0)
+assert.deepEqual(returns.at(-1),['a',true,'独立目录','',0])
+assert.equal(t.p.status,original)
+t.p.handleDsh({tool:'terminal',id:'b',args:JSON.stringify({script:'echo OK'})})
+t.p.leaveDsh()
+assert.equal(t.p.dsh,true)
+assert.equal(t.calls.length,0)
+t.dialog.secondaryButton.action()
+await flush()
+t.chunk={code:0,out:'OK\n',err:''}
+await t.poll()
+assert.deepEqual(returns.at(-1),['b',true,'OK\n','',0])
+assert.equal(t.p.status,original)
+assert.equal(t.sent,undefined)
+t.p.leaveDsh()
+t.p.handleDsh(fileRequest)
+assert.equal(returns.at(-1)[1],false)
+assert.equal(dshReads,1)
+console.log('PASS DSH separate root, tool approval and stream, Codex state restored, hidden request rejected')
+
+if(process.env.WASI_SH_DIR) {
+  const {workerSource}=await import('./ash/bundle.mjs')
+  const dir=process.env.WASI_SH_DIR
+  const wasm=new Uint8Array(readFileSync(dir+'/dist/busybox.wasm'))
+  const launch=Function('self',workerSource(dir))
+  const snapshot=[]
+  const checks=[]
+  // The only stand-in here is the model and platform, never the shell or tool loop.
+  t=start(terminal('swai_missing'),false,false,packet=>{
+    const result=JSON.parse(packet.history.at(-1).result)
+    checks.push(result)
+    if(result.exit_code===127 && result.stderr.includes('swai_missing'))
+      return step('terminal',{script:"for n in 1 2 3 4 5; do echo $((n*n)); done | awk '{s+=$1}END{print s}' > sum"},'call_2')
+    if(packet.history.length===2 && result.exit_code===0)
+      return step('terminal',{script:'cat sum'},'call_3')
+    return 'Codex 回复\n计算结果为 '+result.stdout.trim()
+  })
+  for(let i=0;i<3;i++) {
+    await flush()
+    const [kind,script]=t.calls.at(-1)
+    assert.equal(kind,'start')
+    const messages=[]
+    const worker={postMessage:msg=>messages.push(msg)}
+    launch(worker)
+    worker.onmessage({data:{script,files:snapshot,wasm}})
+    for(const msg of messages) {
+      if(msg.created) snapshot.push(...msg.created)
+      t.chunk={code:msg.code??-1,out:msg.out??'',err:msg.err??''}
+      await t.poll()
+    }
+    t.poll()
+  }
+  assert.deepEqual(checks.map(s=>s.exit_code),[127,0,0])
+  assert.equal(checks[2].stdout,'55\n')
+  assert.match(t.p.status,/结果为 55/)
+  assert.equal(t.starts,1)
+  assert.equal(t.releases,1)
+  console.log('PASS real ash with simulated model, 127 -> 0 -> 0, redirected file read back 55, one lease released')
+}

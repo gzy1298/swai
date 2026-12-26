@@ -7,7 +7,8 @@ import zlib from '@ohos.zlib'
 let preparing: Promise<string> | undefined = undefined
 
 async function unpack(ctx: common.UIAbilityContext): Promise<string> {
-  const root = ctx.filesDir + '/dsh-030rc4-m1-v8'
+  // Only the bundled runtime changes. DSH_HOME and all user sessions stay put.
+  const root = ctx.filesDir + '/dsh-030rc4-mobile-v1'
   const bin = '/node_modules/@deepseek-ai/dsh/lib/bin.js'
   if (fs.accessSync(root + bin)) return root
 
@@ -39,6 +40,19 @@ async function unpack(ctx: common.UIAbilityContext): Promise<string> {
   await zlib.decompressFile(archive, staging)
   if (!fs.accessSync(staging + bin) || !fs.accessSync(staging + '/bridge/swai-tools.mjs')) {
     throw new Error('Incomplete DSH runtime')
+  }
+  // The original plugin talks to the desktop HTTP bridge. Keep it intact
+  // alongside the private-channel adapter, outside the user's workspace.
+  const bridge = staging + '/bridge/swai-tools.mjs'
+  const plugin = await res.getRawFileContent('swai-dsh-tools.mjs')
+  if (!plugin.byteLength) throw new Error('Missing DSH adapter')
+  await fs.rename(bridge, staging + '/bridge/swai-tools.upstream.mjs')
+  const file = await fs.open(bridge, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE)
+  try {
+    const source = plugin.buffer.slice(plugin.byteOffset, plugin.byteOffset + plugin.byteLength)
+    if (await fs.write(file.fd, source) !== plugin.byteLength) throw new Error('Incomplete DSH adapter')
+  } finally {
+    await fs.close(file)
   }
   await fs.rename(staging, root)
   return root

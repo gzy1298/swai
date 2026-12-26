@@ -50,6 +50,7 @@ export function validateTool(calendar: boolean, a: ToolArgs): string {
     return ''
   }
   if (!['list','read','create','overwrite','delete'].includes(a.action)) return '不支持的文件操作'
+  if (a.action === 'delete' && /[\[\]{}]/.test(a.path)) return '禁止模式删除，请指定单个文件'
   if (!a.path && a.action !== 'list') return '请指定单个相对文件名'
   if (a.path && (a.path.length > 512 || /[\\*?\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(a.path) ||
     a.path.split('/').some((part: string) => !part || part.startsWith('.') || part.trim() !== part) ||
@@ -93,6 +94,12 @@ export async function calendarTask(ctx: common.UIAbilityContext, a: ToolArgs, al
 }
 
 export class Folder {
+  private separate: boolean
+
+  constructor(separate: boolean = false) {
+    this.separate = separate
+  }
+
   uri: string = ''
   persisted: boolean = false
   activated: boolean = false
@@ -104,6 +111,7 @@ export class Folder {
   }
 
   root(ctx: common.UIAbilityContext, external: boolean): string {
+    if (this.separate) return external ? '' : ctx.filesDir + '/dsh-workspace/workspace'
     if (!external) return ctx.filesDir + '/workspace'
     if (!this.uri.startsWith('file://docs/')) return ''
     const path = new fileUri.FileUri(this.uri).path
@@ -169,12 +177,13 @@ export class Folder {
     return 'ok:已解除目录关联，文件未改动'
   }
 
-  async run(ctx: common.UIAbilityContext, external: boolean, a: ToolArgs, debug: boolean, alive: () => boolean): Promise<string> {
+  async run(ctx: common.UIAbilityContext, external: boolean, a: ToolArgs, debug: boolean, alive: () => boolean, rawRead: boolean = false): Promise<string> {
     const root = this.root(ctx, external)
     if (!root) return '请先选择目录'
     if (external && !await this.enable()) return '授权已失效，请解除关联并重新选择'
     if (!alive()) return '已停止'
     const res = await taskpool.execute(fileTask, root, a.path, a.action, a.content) as string
+    if (rawRead && a.action === 'read' && res.startsWith('ok:')) return res
     if (res.startsWith('ok:')) return 'ok:' + (a.path || '当前目录') + '\n' + (res.slice(3) || '空文件')
     if (debug && external && this.persisted && a.action === 'read' &&
       /^err:文件系统错误 (1|13|95)$/.test(res) && await this.enable() && alive()) {

@@ -5,6 +5,7 @@ import connection from '@ohos.net.connection';
 import { BusinessError } from '@kit.BasicServicesKit';
 import webview from '@ohos.web.webview'
 import dshHost from 'libswaidsh.so'
+import { DshBridge, DshRequest } from './DshBridge'
 import { prepareDsh } from './DshRuntime'
 import probe from 'libswaiprobe.so';
 import { ToolLoop, sensitive } from './ToolLoop'
@@ -99,6 +100,11 @@ struct Index {
   @State tlsReady: boolean = false
   @State pageCheck: string = ''
   @State code: string = ''
+  private bridge: DshBridge = new DshBridge()
+  private dshRequest: DshRequest | undefined = undefined
+  private dshFolder: Folder = new Folder(true)
+  private priorStatus: string = ''
+  @State dshPreview: string = ''
   private shell: ShellVm = new ShellVm()
   private generation: number = 0
   private dns: string = ''
@@ -187,9 +193,10 @@ struct Index {
       return
     }
     this.toolOutput = (this.toolOutput + '第 ' + (this.loop.steps.length + 1) + ' 步 · ' + step.name +
-      ' · 退出码 ' + code + '\n' + stdout + (stderr ? '\n错误 · ' + stderr : '') + '\n').slice(-16000)
+      ' · 退出码 ' + code + '\n' + stdout + (stderr ? '\n错误 · ' + stderr : '') + '\n').slice(-160000)
     this.displayInput = (this.displayInput + '\n' + step.name + ' · 退出码 ' + code +
-      '\n' + stdout.slice(0,2400) + '\n' + stderr.slice(0,500)).slice(0,5000)
+      '\n' + stdout.slice(0, Math.max(2400, 4900 - stderr.length)) +
+      (stderr ? '\n错误 · ' + stderr : '')).slice(0,5000)
     const packet = this.loop.record(stdout, stderr, code)
     if (!packet) {
       this.finish('已到任务时限，未继续发送')
@@ -216,7 +223,7 @@ struct Index {
       else this.continueStep(ok ? result.slice(3) : '', ok ? '' : result, ok ? 0 : 1)
       return
     }
-    this.finish((ok ? result.slice(3) : result) + (logged ? '' : '\n结束日志写入失败'))
+    this.finish((ok ? result.slice(3) : result) + (logged ? '' : '\n结束日志写入失败'), ok && logged, out, err, logged ? exit : -1)
   }
 
   private async manageFolder(revoke: boolean): Promise<void> {
@@ -263,7 +270,8 @@ struct Index {
       return
     }
     const ticket = ++this.generation
-    const external = !calendar && this.useFolder
+    const selected = this.dshRequest ? this.dshFolder : this.folder
+    const external = !calendar && !this.dshRequest && this.useFolder
     let a: ToolArgs
     try {
       a = JSON.parse(payload) as ToolArgs
@@ -279,8 +287,10 @@ struct Index {
     const replace = a.action === 'overwrite'
     const remove = a.action === 'delete'
     const intent = this.loop.current ? this.loop.goal : this.toolPrompt
-    if ((remove && !/(删除|移除|移到回收|delete|remove)/i.test(intent)) ||
-      (replace && !/(覆盖|替换|改写|重写|overwrite|replace)/i.test(intent))) {
+    // Only Codex has a native user prompt. Never reuse that text to authorize DSH.
+    // DSH requests require a fresh, single-path approval in this page.
+    if (!this.dshRequest && ((remove && !/(删除|移除|移到回收|delete|remove)/i.test(intent)) ||
+      (replace && !/(覆盖|替换|改写|重写|overwrite|replace)/i.test(intent)))) {
       this.finish('未明确要求删除或覆盖，未执行')
       return
     }
@@ -296,9 +306,10 @@ struct Index {
       return
     }
     const detail = (calendar ? '系统默认日历 · 应用可见日程 · 本地时间\n' + (create ? a.title + '\n' : '') + a.start + ' — ' + a.end :
-      this.folder.root(ctx, external) + '/' + a.path + ((remove || replace) ? '\n原始请求：' + intent : '') +
+      selected.root(ctx, external) + '/' + a.path + ((remove || replace) && !this.dshRequest ? '\n原始请求：' + intent : '') +
       (remove ? '\n仅移入同级隐藏备份目录，不永久清除。' : replace ? '\n原件移入同级备份，替换为以下内容\n' + a.content :
         create ? '\n仅新建，不覆盖。内容如下\n' + a.content : '')) +
+      (this.dshRequest ? '\n结果将交给 DSH 及其模型处理。' : '') +
       (this.loop.current ? '\n本次任务会将结果发给 Codex，过长内容截断。' : '') +
       (debug ? '\n若直接读取失败，允许通过已连接的本机无线调试只读此文件。' : '')
     const name = calendar ? (create ? '创建一条日程' : '查询日程') :
@@ -315,16 +326,16 @@ struct Index {
       if (remove || replace) this.loop.destructive = true
       this.writing = create
       this.status = '正在执行 · ' + name
-      this.pageScroll.scrollEdge(Edge.Top)
+      this.scrollTop()
       const alive = (): boolean => ticket === this.generation
       try {
-        if (!calendar && !external && !await fs.access(ctx.filesDir + '/workspace')) {
+        if (!calendar && !external && !await fs.access(selected.root(ctx, false))) {
           if (!alive()) return
-          await fs.mkdir(ctx.filesDir + '/workspace')
+          await fs.mkdir(selected.root(ctx, false))
         }
         if (!alive()) return
         const result = calendar ? await calendarTask(ctx, a, alive) :
-          await this.folder.run(ctx, external, a, debug, alive)
+          await selected.run(ctx, external, a, debug, alive, !!this.dshRequest)
         if (alive()) this.completeTool(result)
       } catch (err) {
         if (alive()) this.completeTool(name + '失败 · ' + (err as BusinessError).code)
@@ -335,7 +346,7 @@ struct Index {
       return
     }
     this.getUIContext().showAlertDialog({
-      title: name + '？', message: detail, autoCancel: false,
+      title: (this.dshRequest ? 'DSH · ' : '') + name + '？', message: detail, autoCancel: false,
       primaryButton: { value: '拒绝', action: () => {
         if (ticket !== this.generation) return
         this.logTool(5)
@@ -381,7 +392,7 @@ struct Index {
     this.status = '等待本次终端审批'
     this.getUIContext().showAlertDialog({
       title: '在隔离 Shell 中运行？',
-      message: '工作区可新建并保存文本。覆盖、删除和外部目录请用 files 逐项审批。\n' + script,
+      message: (this.dshRequest ? 'DSH 独立工作区，输出会交给 DSH 及其模型。\n' : '') + '工作区可新建并保存文本。覆盖、删除和外部目录请用 files 逐项审批。\n' + script,
       autoCancel: false,
       primaryButton: { value: '拒绝', action: () => {
         if (ticket !== this.generation) return
@@ -400,9 +411,9 @@ struct Index {
       return
     }
     this.status = '正在准备工作区…'
-    this.pageScroll.scrollEdge(Edge.Top)
+    this.scrollTop()
     try {
-      const root = ctx.filesDir + '/workspace'
+      const root = this.dshRequest ? this.dshFolder.root(ctx, false) : ctx.filesDir + '/workspace'
       if (!await fs.access(root)) await fs.mkdir(root)
       if (ticket !== this.generation) return
       const transfer = this.transfer ?? new UiTransfer(ctx, true)
@@ -494,7 +505,7 @@ struct Index {
   private connectUi(): void {
     const ctx = this.getUIContext().getHostContext()
     if (!ctx || this.action >= 0) return
-    this.pageScroll.scrollEdge(Edge.Top)
+    this.scrollTop()
     if (!/^[1-9][0-9]{0,4}$/.test(this.port) || Number(this.port) > 65535) {
       this.status = '请输入无线调试端口，不是配对码'
       return
@@ -539,7 +550,7 @@ struct Index {
       this.uiQueue.push({bundle: bundle, instruction: instruction})
       this.status = '已暂存到本次会话。空闲时从待办发起，逐条批准并切到目标应用。'
     }
-    this.pageScroll.scrollEdge(Edge.Top)
+    this.scrollTop()
   }
 
   private validTarget(bundle: string): boolean {
@@ -548,7 +559,7 @@ struct Index {
   }
 
   private proposeUi(): void {
-    this.pageScroll.scrollEdge(Edge.Top)
+    this.scrollTop()
     if (uiHost.state() !== 'connected') {
       this.connected = false
       this.status = '请先连接本机无线调试'
@@ -572,7 +583,7 @@ struct Index {
       return
     }
     this.approvedBundle = this.target
-    this.pageScroll.scrollEdge(Edge.Top)
+    this.scrollTop()
     const r: UiRequest = { action: key, x: 0, y: 0, end_x: 0, end_y: 0, text: '' }
     this.approveUi(JSON.stringify(r))
   }
@@ -597,7 +608,7 @@ struct Index {
     const byLabel = r.action === 'click_text'
     const xy = '(' + r.x + ', ' + r.y + ')'
     let spec = ''
-    if (byLabel) spec = '读取实时树，向 OpenAI 发送包名、按钮「' + r.text +
+    if (byLabel) spec = this.dshRequest ? '两次核对「' + r.text + '」的唯一位置并点击。' : '读取实时树，向 OpenAI 发送包名、按钮「' + r.text +
       '」及唯一匹配的中心点，复核后点击一次。其他节点不发送。'
     if (r.action === 'back') spec = '在指定应用按一次返回键，未保存的内容可能丢失'
     if (r.action === 'home') spec = '在指定应用按一次主页键'
@@ -611,7 +622,7 @@ struct Index {
       return
     }
     const capture = r.action === 'tree' || r.action === 'screenshot'
-    const warning = capture ? '结果仅在本机显示，采集文件保留在 /data/local/tmp。' :
+    const warning = this.dshRequest && r.action === 'tree' ? '控件树摘要会交给 DSH 及其模型，禁止读取敏感页面。' : capture ? '结果仅在本机显示，采集文件保留在 /data/local/tmp。' :
       '请核对坐标和内容，操作可能触发发送、删除或付款。'
     const decide = async (allow: boolean): Promise<void> => {
       if (ticket !== this.generation) return
@@ -722,6 +733,10 @@ struct Index {
       return
     }
     this.nodeCenter = center
+    if (this.dshRequest) {
+      this.followUi('verify_tree', ticket)
+      return
+    }
     const context = this.getUIContext().getHostContext()
     if (!context) {
       this.finish('回喂 · 上下文不可用')
@@ -820,7 +835,7 @@ struct Index {
     clearTimeout(this.parseTimer)
     uiHost.mark(value ? 11 : 12)
     if (!value.startsWith('tree:') && !value.startsWith('png:')) {
-      this.finish(value.startsWith('ok:') ? (this.nodeLabel ? '已按「' + this.nodeLabel + '」中心 (' + this.nodeCenter + ') 提交点击。' : '') + value.slice(3) : (value || '本地回传 · 无结果'))
+      this.finish(value.startsWith('ok:') ? (this.nodeLabel ? '已按「' + this.nodeLabel + '」中心 (' + this.nodeCenter + ') 提交点击。' : '') + value.slice(3) : (value || '本地回传 · 无结果'), value.startsWith('ok:'))
       return
     }
     if (this.nodeLabel && value.startsWith('tree:')) {
@@ -847,13 +862,18 @@ struct Index {
       }
       uiHost.mark(1)
       if (tree) {
-        this.finish(display)
+        this.finish(display, true)
+        return
+      }
+      if (this.dshRequest) {
+        this.dshPreview = display
+        this.finish('已截取屏幕，仅在 DSH 页本机预览', true)
         return
       }
       this.action = 10
       this.status = '正在解码截图…'
       this.preview = display
-      this.pageScroll.scrollEdge(Edge.Top)
+      this.scrollTop()
       this.parseTimer = setTimeout(() => {
         if (this.generation !== ticket) return
         this.preview = ''
@@ -865,6 +885,53 @@ struct Index {
       uiHost.mark(2)
       this.finish(label + '解析失败')
     }
+  }
+
+  // This path is reachable only from the embedded Node process, never from the WebViews.
+  private handleDsh(r: DshRequest): void {
+    const ctx = this.getUIContext().getHostContext()
+    if (!ctx || probe.auditFiles(ctx.filesDir, 0, 20)) {
+      this.bridge.reply(r.id, false, '', 'DSH 日志不可用', 1)
+      return
+    }
+    if (!this.dsh || !this.ready || this.action >= 0 || this.dshRequest || sensitive(r.args)) {
+      probe.auditFiles(ctx.filesDir, 5, 20)
+      this.bridge.reply(r.id, false, '', '请在 DSH 页面单独发起不含敏感字段的请求', 1)
+      return
+    }
+    this.dshRequest = r
+    this.priorStatus = this.status
+    try {
+      if (r.tool === 'terminal') {
+        const cmd = JSON.parse(r.args) as TerminalRequest
+        this.confirmCommand(cmd.script, false)
+        return
+      }
+      this.action = 18
+      if (r.tool === 'files' || r.tool === 'calendar') {
+        this.approveTool(r.tool === 'calendar', r.args)
+        return
+      }
+      if (r.tool === 'ui') {
+        if (!this.validTarget(r.bundle) || uiHost.state() !== 'connected') {
+          this.finish('需要明确目标应用包名，并先在 Swai 跨应用面板连接本机无线调试')
+          return
+        }
+        this.approvedBundle = r.bundle
+        this.approveUi(r.args)
+        return
+      }
+      this.finish('DSH 工具不可用')
+    } catch {
+      this.finish('DSH 工具参数或审批失败')
+    }
+  }
+
+  private leaveDsh(): void {
+    if (this.action >= 0) return
+    this.bridge.stop()
+    this.dshPreview = ''
+    this.dsh = false
   }
 
   private async launch(): Promise<void> {
@@ -904,10 +971,14 @@ struct Index {
     if (this.action >= 0) return
     this.dsh = true
     this.mounted = true
+    this.bridge.start((r: DshRequest) => { this.handleDsh(r) }, (id: string) => {
+      if (this.dshRequest?.id === id) this.stop()
+    })
   }
 
   private stopAll(): void {
     if (this.action >= 0) this.stop()
+    this.bridge.stop()
     UiTransfer.shutdown()
     probe.stop()
     clearInterval(this.browserTimer)
@@ -918,7 +989,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (!this.dsh) return false
-    this.dsh = false
+    this.leaveDsh()
     return true
   }
 
@@ -927,7 +998,11 @@ struct Index {
     this.transfer = undefined
   }
 
-  private finish(message: string): void {
+  private scrollTop(): void {
+    if (!this.dsh) this.pageScroll.scrollEdge(Edge.Top)
+  }
+
+  private finish(message: string, ok: boolean = false, output: string = '', error: string = '', exit: number = -1): void {
     clearTimeout(this.loopTimer)
     this.loopTimer = -1
     this.loop = new ToolLoop()
@@ -940,7 +1015,7 @@ struct Index {
     this.requestedDigit = ''
     clearTimeout(this.parseTimer)
     this.parseTimer = -1
-    if (this.action === 3 || this.action >= 5) this.pageScroll.scrollEdge(Edge.Top)
+    if (this.action === 3 || this.action >= 5) this.scrollTop()
     clearInterval(this.timer)
     this.timer = -1
     this.code = ''
@@ -950,6 +1025,22 @@ struct Index {
     if (this.action === 1) this.pageCheck = message
     this.action = -1
     this.generation++
+    const request = this.dshRequest
+    if (request) {
+      this.dshRequest = undefined
+      this.status = this.priorStatus
+      this.priorStatus = ''
+      const ctx = this.getUIContext().getHostContext()
+      const logged = ctx && !probe.auditFiles(ctx.filesDir, ok ? 1 : 2, 20)
+      if (!logged || sensitive(message) || sensitive(output) || sensitive(error)) {
+        this.bridge.reply(request.id, false, '', '日志不可用或结果含敏感字段，未回传', 1)
+      } else if (exit >= 0) {
+        this.bridge.reply(request.id, ok, output, error, exit)
+      } else {
+        this.bridge.reply(request.id, ok, ok ? message : '', ok ? '' : message, ok ? 0 : 1)
+      }
+      return
+    }
     this.status = message
   }
 
@@ -1041,11 +1132,12 @@ struct Index {
     const lines = report.split('\n')
     const limits = limitsText(lines[0])
     if (limits) this.quota = limits + '\n更新于 ' + new Date().toLocaleString()
-    this.usage = usageText(lines[1])
+    const usage = usageText(lines[1])
+    if (this.action !== 19 || usage.includes('tokens')) this.usage = usage
     const summary = lines.slice(2).join('\n').trim()
     if (this.action === 3 && summary && !sensitive(summary)) {
       const text = '公开思考摘要 · ' + summary + '\n'
-      this.toolOutput = (this.toolOutput + text).slice(-16000)
+      this.toolOutput = (this.toolOutput + text).slice(-160000)
       this.displayInput = (this.displayInput + text).slice(0,5000)
     }
   }
@@ -1073,6 +1165,7 @@ struct Index {
         return
       }
       this.translation = ''
+      this.answer = ''
       this.original = false
       this.displayInput = ''
       this.toolOutput = ''
@@ -1088,7 +1181,7 @@ struct Index {
       return
     }
     this.action = kind === 9 ? 19 : kind === 8 ? 3 : kind === 6 ? 11 : kind === 7 ? 12 : kind
-    if (kind === 3) this.pageScroll.scrollEdge(Edge.Top)
+    if (kind === 3) this.scrollTop()
     this.status = kind >= 3 ? '正在等待 Codex 回复…' : kind === 0 ? '正在加载 Codex…' : (kind === 1 ? '正在验证 HTTPS…' : '正在请求官方设备码…')
     if (kind === 9) this.status = this.answer + '\n正在翻译显示内容…'
     this.timer = setInterval(() => {
@@ -1122,7 +1215,7 @@ struct Index {
           return
         }
         const translate = this.action === 3 && this.autoTranslate && result.startsWith('Codex 回复\n') &&
-          /\b(?!terminal\b|files\b)[a-zA-Z]{3,}\b/i.test(this.displayInput) && !sensitive(this.displayInput)
+          /\b(?!terminal\b|files\b|calendar\b)[a-zA-Z]{3,}\b/i.test(this.displayInput) && !sensitive(this.displayInput)
         this.finish(result)
         if (translate) {
           this.answer = result
@@ -1150,6 +1243,7 @@ struct Index {
   aboutToDisappear(): void {
     clearInterval(this.browserTimer)
     if (this.action >= 0) this.stop()
+    this.bridge.stop()
   }
 
   @Builder
@@ -1362,12 +1456,20 @@ struct Index {
       if (this.mounted) {
         Column() {
           Row({ space: 8 }) {
-            Button('返回 Codex').onClick(() => { this.dsh = false }).backgroundColor('#176857')
+            Button('返回 Codex').enabled(this.action < 0).onClick(() => { this.leaveDsh() }).backgroundColor('#176857')
             Blank()
             Text('DSH').fontWeight(FontWeight.Bold)
             Blank()
             Button('全部停止').onClick(() => this.stopAll()).backgroundColor('#A33232')
           }.width('100%').padding(10)
+          if (this.dsh && this.action >= 0) {
+            Text(this.status).maxLines(5).fontSize(14).padding(6)
+            Button('紧急停止本次工具').backgroundColor('#A33232').onClick(() => { this.stop() })
+          }
+          if (this.dshPreview) {
+            Image(this.dshPreview).width('100%').height(230).objectFit(ImageFit.Contain)
+            Button('收起截图').onClick(() => { this.dshPreview = '' })
+          }
           if (!this.ready) {
             Text(this.detail).fontSize(16).padding(12)
           }

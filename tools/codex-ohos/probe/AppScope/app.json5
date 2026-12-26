@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.gzy1298.swaicodexprobe",
     "vendor": "gzy1298",
-    "versionCode": 16,
-    "versionName": "0.8.0",
+    "versionCode": 17,
+    "versionName": "0.9.0",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }
